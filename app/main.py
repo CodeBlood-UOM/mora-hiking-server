@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app import models  # noqa: F401  (registers the tables)
 from app.core.config import settings
 from app.core.database import Base, engine
-from app.routers import health
+from app.routers import auth, health
 
 
 @asynccontextmanager
@@ -29,3 +29,4 @@ API_PREFIX = "/api/v1"
 app.include_router(health.router, prefix=API_PREFIX)
 # Each member adds ONE line below for their router, for example:
 # app.include_router(auth.router, prefix=f"{API_PREFIX}/auth")
+app.include_router(auth.router, prefix=f"{API_PREFIX}/auth")
