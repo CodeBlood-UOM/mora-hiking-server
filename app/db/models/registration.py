@@ -10,7 +10,7 @@ from sqlalchemy import (
     Text,
     func,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import ClubBase
 
@@ -45,6 +45,17 @@ class User(ClubBase):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+    roles: Mapped[list["Role"]] = relationship(
+        "Role",
+        secondary="user_roles",
+        lazy="selectin",
+        viewonly=True,
+    )
+
+    @property
+    def role_names(self) -> list[str]:
+        return [role.role_name for role in self.roles]
 
 
 class Role(ClubBase):

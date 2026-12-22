@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 
 class RegisterRequest(BaseModel):
@@ -22,13 +22,24 @@ class TokenResponse(BaseModel):
 
 class UserOut(BaseModel):
     """What we send back about a user. It has no password_hash, on purpose."""
+
     model_config = ConfigDict(from_attributes=True)
 
-    id: int
+    user_id: int
     full_name: str
     email: EmailStr
     phone: str | None
-    role: str
-    status: str
-    membership_type: str
+    account_status: str
+    is_confirmed: bool
+    roles: list[str]
     created_at: datetime
+
+    @field_validator("roles", mode="before")
+    @classmethod
+    def normalize_roles(cls, value: object) -> list[str]:
+        if not value:
+            return []
+        return [
+            item.role_name if hasattr(item, "role_name") else str(item)
+            for item in value  # type: ignore[union-attr]
+        ]
