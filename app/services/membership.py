@@ -7,12 +7,17 @@ from app.db.models import (
     MemberProfile,
     Membership,
     MembershipCategory,
+    MembershipFee,
+    MembershipPayment,
 )
 from app.schemas.membership import (
     MemberProfileResponse,
     MemberProfileUpdate,
     MembershipResponse,
     MembershipCategoryResponse,
+    MembershipFeeResponse,
+    MembershipPaymentResponse,
+    AdminMemberResponse,
 )
 
 
@@ -152,3 +157,156 @@ def update_member_profile(
     db.flush()
 
     return get_member_profile(db, user_id)
+
+def get_membership_fees_bulk(
+    db: Session,
+    membership_ids: list[int],
+) -> dict[int, list[MembershipFeeResponse]]:
+    """Retrieve fees and payments for multiple memberships."""
+
+    if not membership_ids:
+        return {}
+
+    fee_statement = (
+        select(MembershipFee)
+        .where(
+            MembershipFee.membership_id.in_(
+                membership_ids
+            )
+        )
+        .order_by(MembershipFee.fee_id)
+    )
+
+    fees = db.scalars(fee_statement).all()
+
+    if not fees:
+        return {}
+
+    fee_ids = [fee.fee_id for fee in fees]
+
+    payment_statement = (
+        select(MembershipPayment)
+        .where(MembershipPayment.fee_id.in_(fee_ids))
+        .order_by(MembershipPayment.payment_id)
+    )
+
+    payments = db.scalars(payment_statement).all()
+
+    payments_by_fee: dict[
+        int, list[MembershipPaymentResponse]
+    ] = {}
+
+    for payment in payments:
+        payments_by_fee.setdefault(
+            payment.fee_id, []
+        ).append(
+            MembershipPaymentResponse.model_validate(
+                payment
+            )
+        )
+
+    fees_by_membership: dict[
+        int, list[MembershipFeeResponse]
+    ] = {}
+
+    for fee in fees:
+        fee_response = MembershipFeeResponse(
+            fee_id=fee.fee_id,
+            amount_due=fee.amount_due,
+            due_date=fee.due_date,
+            fee_status=fee.fee_status,
+            payments=payments_by_fee.get(
+                fee.fee_id, []
+            ),
+        )
+
+        fees_by_membership.setdefault(
+            fee.membership_id, []
+        ).append(fee_response)
+
+    return fees_by_membership
+
+
+def get_membership_fees(
+    db: Session,
+    membership_id: int,
+) -> list[MembershipFeeResponse]:
+    """Return fees and payments for a single membership."""
+
+    return get_membership_fees_bulk(
+        db, [membership_id]
+    ).get(membership_id, [])
+
+def get_admin_members(
+    db: Session,
+    status: MembershipStatus | None = None,
+) -> list[AdminMemberResponse]:
+    """Return membership records for administrative review."""
+
+    statement = (
+        select(
+            User,
+            MemberProfile,
+            Membership,
+            MembershipCategory,
+        )
+        .join(
+            MemberProfile,
+            User.user_id == MemberProfile.user_id,
+        )
+        .join(
+            Membership,
+            User.user_id == Membership.user_id,
+        )
+        .join(
+            MembershipCategory,
+            Membership.category_id
+            == MembershipCategory.category_id,
+        )
+    )
+
+    if status is not None:
+        statement = statement.where(
+            Membership.membership_status == status
+        )
+
+    statement = statement.order_by(
+        Membership.created_at.desc(),
+        Membership.membership_id.desc(),
+    )
+
+    records = db.execute(statement).all()
+
+    membership_ids = [
+        membership.membership_id
+        for _, _, membership, _ in records
+    ]
+
+    fees_by_membership = get_membership_fees_bulk(
+        db, membership_ids
+    )
+
+    return [
+        AdminMemberResponse(
+            user_id=user.user_id,
+            full_name=user.full_name,
+            email=user.email,
+            university_id=profile.university_id,
+            membership=MembershipResponse(
+                membership_id=membership.membership_id,
+                membership_status=membership.membership_status,
+                start_date=membership.start_date,
+                end_date=membership.end_date,
+                created_at=membership.created_at,
+                category=(
+                    MembershipCategoryResponse.model_validate(
+                        category
+                    )
+                ),
+            ),
+        fees=fees_by_membership.get(
+            membership.membership_id, []
+        ),
+        )
+        for user, profile, membership, category in records
+    ]
