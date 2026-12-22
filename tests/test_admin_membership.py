@@ -1,4 +1,15 @@
-from sqlalchemy import event
+from app.db.models import MembershipHistory
+from app.schemas.membership import AdminMembershipStatusUpdate
+from app.services.membership import (
+    update_membership_status,
+    calculate_membership_activation_dates,
+)
+from app.services.membership_errors import (
+    MembershipNotFoundError,
+    InvalidMembershipTransitionError,
+    MembershipApprovalBlockedError,
+)
+from sqlalchemy import select, event
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
@@ -477,3 +488,163 @@ def test_admin_listing_uses_three_queries(
 
     assert len(results) >= 5
     assert len(statements) == 3
+
+def test_rejects_pending_membership(db, create_member):
+    admin, _ = create_member(1)
+    _, membership = create_member(2)
+
+    data = AdminMembershipStatusUpdate(
+        membership_status=MembershipStatus.REJECTED,
+        change_reason="Application details incomplete",
+    )
+
+    result = update_membership_status(
+        db,
+        membership.membership_id,
+        admin.user_id,
+        data,
+    )
+
+    assert result.membership_status == MembershipStatus.REJECTED
+    assert result.start_date is None
+    assert result.end_date is None
+
+    db.expire_all()
+
+    assert (
+        membership.membership_status
+        == MembershipStatus.REJECTED
+    )
+
+def test_rejection_creates_history(db, create_member):
+    admin, _ = create_member(1)
+    _, membership = create_member(2)
+
+    data = AdminMembershipStatusUpdate(
+        membership_status=MembershipStatus.REJECTED,
+        change_reason="Invalid application details",
+    )
+
+    update_membership_status(
+        db,
+        membership.membership_id,
+        admin.user_id,
+        data,
+    )
+
+    history = db.scalars(
+        select(MembershipHistory).where(
+            MembershipHistory.membership_id
+            == membership.membership_id
+        )
+    ).one()
+
+    assert history.previous_status == MembershipStatus.PENDING
+    assert history.new_status == MembershipStatus.REJECTED
+    assert history.changed_by == admin.user_id
+    assert history.change_reason == "Invalid application details"
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        MembershipStatus.ACTIVE,
+        MembershipStatus.REJECTED,
+        MembershipStatus.EXPIRED,
+        MembershipStatus.CANCELLED,
+    ],
+)
+def test_prevents_invalid_status_transitions(
+    db, create_member, status
+):
+    admin, _ = create_member(1)
+    _, membership = create_member(2, status)
+
+    data = AdminMembershipStatusUpdate(
+        membership_status=MembershipStatus.REJECTED,
+    )
+
+    with pytest.raises(InvalidMembershipTransitionError):
+        update_membership_status(
+            db,
+            membership.membership_id,
+            admin.user_id,
+            data,
+        )
+
+    assert membership.membership_status == status
+
+def test_status_update_membership_not_found(
+    db, create_member
+):
+    admin, _ = create_member(1)
+
+    data = AdminMembershipStatusUpdate(
+        membership_status=MembershipStatus.REJECTED,
+    )
+
+    with pytest.raises(MembershipNotFoundError):
+        update_membership_status(
+            db, -1, admin.user_id, data
+        )
+
+def test_approval_blocked_until_requirements_configured(
+    db, create_member
+):
+    admin, _ = create_member(1)
+    _, membership = create_member(2)
+
+    data = AdminMembershipStatusUpdate(
+        membership_status=MembershipStatus.ACTIVE,
+    )
+
+    with pytest.raises(MembershipApprovalBlockedError):
+        update_membership_status(
+            db,
+            membership.membership_id,
+            admin.user_id,
+            data,
+        )
+
+    assert (
+        membership.membership_status
+        == MembershipStatus.PENDING
+    )
+
+    assert membership.start_date is None
+    assert membership.end_date is None
+
+    history = db.scalars(
+        select(MembershipHistory).where(
+            MembershipHistory.membership_id
+            == membership.membership_id
+        )
+    ).all()
+
+    assert history == []
+
+def test_annual_membership_activation_dates(category):
+    start_date, end_date = (
+        calculate_membership_activation_dates(category)
+    )
+
+    assert end_date is not None
+
+    assert end_date == start_date.replace(
+        year=start_date.year + 1,
+        day=(
+            28
+            if start_date.month == 2
+            and start_date.day == 29
+            else start_date.day
+        ),
+    )
+
+def test_lifetime_membership_activation_dates(category):
+    category.duration_months = None
+
+    start_date, end_date = (
+        calculate_membership_activation_dates(category)
+    )
+
+    assert start_date is not None
+    assert end_date is None

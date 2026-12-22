@@ -1,5 +1,7 @@
 from sqlalchemy import case, select
 from sqlalchemy.orm import Session
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 from app.core.membership_constants import MembershipStatus
 from app.db.models import (
@@ -9,6 +11,7 @@ from app.db.models import (
     MembershipCategory,
     MembershipFee,
     MembershipPayment,
+    MembershipHistory,
 )
 from app.schemas.membership import (
     MemberProfileResponse,
@@ -18,6 +21,15 @@ from app.schemas.membership import (
     MembershipFeeResponse,
     MembershipPaymentResponse,
     AdminMemberResponse,
+)
+
+from app.services.membership_dates import (
+    calculate_membership_end_date,
+)
+from app.services.membership_errors import (
+    MembershipNotFoundError,
+    InvalidMembershipTransitionError,
+    MembershipApprovalBlockedError,
 )
 
 
@@ -310,3 +322,95 @@ def get_admin_members(
         )
         for user, profile, membership, category in records
     ]
+
+def update_membership_status(
+    db: Session,
+    membership_id: int,
+    admin_user_id: int,
+    data: AdminMembershipStatusUpdate,
+) -> MembershipResponse:
+    """Review a pending membership and record its status change."""
+
+    statement = (
+        select(Membership, MembershipCategory)
+        .join(
+            MembershipCategory,
+            Membership.category_id
+            == MembershipCategory.category_id,
+        )
+        .where(
+            Membership.membership_id == membership_id
+        )
+        .with_for_update(of=Membership)
+    )
+
+    result = db.execute(statement).one_or_none()
+
+    if result is None:
+        raise MembershipNotFoundError(
+            "Membership not found"
+        )
+
+    membership, category = result
+
+    previous_status = membership.membership_status
+    new_status = data.membership_status
+
+    if previous_status != MembershipStatus.PENDING:
+        raise InvalidMembershipTransitionError(
+            "Only pending memberships can be reviewed"
+        )
+
+    if new_status == MembershipStatus.ACTIVE:
+        raise MembershipApprovalBlockedError(
+            "Membership approval requirements "
+            "have not been configured"
+        )
+
+    if new_status == MembershipStatus.REJECTED:
+        membership.start_date = None
+        membership.end_date = None
+    else:
+        raise InvalidMembershipTransitionError(
+            "Unsupported membership status transition"
+        )
+
+    membership.membership_status = new_status
+
+    history = MembershipHistory(
+        membership_id=membership.membership_id,
+        previous_status=previous_status,
+        new_status=new_status,
+        change_reason=data.change_reason,
+        changed_by=admin_user_id,
+    )
+
+    db.add(history)
+    db.flush()
+
+    return MembershipResponse(
+        membership_id=membership.membership_id,
+        membership_status=membership.membership_status,
+        start_date=membership.start_date,
+        end_date=membership.end_date,
+        created_at=membership.created_at,
+        category=MembershipCategoryResponse.model_validate(
+            category
+        ),
+    )
+
+def calculate_membership_activation_dates(
+    category: MembershipCategory,
+) -> tuple[date, date | None]:
+    """Calculate membership dates using Sri Lankan local time."""
+
+    start_date = datetime.now(
+        ZoneInfo("Asia/Colombo")
+    ).date()
+
+    end_date = calculate_membership_end_date(
+        start_date,
+        category.duration_months,
+    )
+
+    return start_date, end_date
