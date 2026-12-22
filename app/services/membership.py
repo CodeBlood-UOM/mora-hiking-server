@@ -21,6 +21,7 @@ from app.schemas.membership import (
     MembershipFeeResponse,
     MembershipPaymentResponse,
     AdminMemberResponse,
+    AdminMembershipStatusUpdate,
 )
 
 from app.services.membership_dates import (
