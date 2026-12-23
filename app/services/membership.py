@@ -343,6 +343,7 @@ def update_membership_status(
             Membership.membership_id == membership_id
         )
         .with_for_update(of=Membership)
+        .execution_options(populate_existing=True)
     )
 
     result = db.execute(statement).one_or_none()
