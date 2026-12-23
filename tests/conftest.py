@@ -31,7 +31,10 @@ def db():
             connection.rollback()
             transaction = connection.begin()
 
-            session = Session(bind=connection)
+            session = Session(
+                bind=connection,
+                join_transaction_mode="create_savepoint",
+            )
 
             try:
                 yield session

@@ -3,6 +3,13 @@ from decimal import Decimal
 
 import pytest
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.core.database import get_db
+from app.core.membership_auth import require_membership_user
+from app.routers.membership import router
+
 from app.core.membership_constants import MembershipStatus
 from app.db.models import (
     User,
@@ -16,6 +23,10 @@ from app.services.membership import (
     get_member_profile,
     update_member_profile,
 )
+
+from unittest.mock import patch
+
+from sqlalchemy.exc import SQLAlchemyError
 
 
 @pytest.fixture
@@ -384,3 +395,355 @@ def test_update_returns_none_when_profile_is_missing(db):
 
     assert result is None
     assert user.full_name == "Original Name"
+
+@pytest.fixture
+def test_app(db):
+    """Create an isolated app for profile endpoint tests."""
+
+    app = FastAPI()
+
+    app.include_router(
+        router,
+        prefix="/api/v1",
+    )
+
+    def override_get_db():
+        yield db
+
+    app.dependency_overrides[get_db] = override_get_db
+
+    try:
+        yield app
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def client(test_app):
+    """Client without an authenticated identity."""
+
+    with TestClient(test_app) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def authenticated_client(test_app, member):
+    """Client with a test-only authenticated identity."""
+
+    test_app.dependency_overrides[
+        require_membership_user
+    ] = lambda: member
+
+    with TestClient(test_app) as test_client:
+        yield test_client
+
+def test_get_profile_requires_authentication(client):
+    response = client.get("/api/v1/members/me")
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Not authenticated"
+    assert response.headers["www-authenticate"] == "Bearer"
+
+
+def test_get_profile_returns_authenticated_member(
+    authenticated_client, member
+):
+    response = authenticated_client.get(
+        "/api/v1/members/me"
+    )
+
+    assert response.status_code == 200
+
+    result = response.json()
+
+    assert result["user_id"] == member.user_id
+    assert result["full_name"] == "Test Member"
+    assert result["email"] == member.email
+    assert result["university_id"] == "TEST240001"
+    assert result["membership"] is None
+    assert "password_hash" not in result
+
+
+def test_get_profile_returns_nested_membership(
+    db, authenticated_client, member, category
+):
+    membership = Membership(
+        user_id=member.user_id,
+        category_id=category.category_id,
+        membership_status=MembershipStatus.PENDING,
+    )
+
+    db.add(membership)
+    db.flush()
+
+    response = authenticated_client.get(
+        "/api/v1/members/me"
+    )
+
+    assert response.status_code == 200
+
+    result = response.json()["membership"]
+
+    assert result["membership_id"] == membership.membership_id
+    assert result["membership_status"] == "PENDING"
+    assert result["category"]["category_id"] == category.category_id
+    assert result["category"]["membership_fee"] == "100.00"
+
+
+def test_get_profile_returns_404_when_missing(
+    db, test_app, client
+):
+    user = User(
+        full_name="Missing Profile",
+        email="api-missing-profile@example.com",
+        password_hash="test-placeholder-hash",
+    )
+
+    db.add(user)
+    db.flush()
+
+    test_app.dependency_overrides[
+        require_membership_user
+    ] = lambda: user
+
+    response = client.get("/api/v1/members/me")
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Member profile not found"
+
+def test_put_profile_requires_authentication(client):
+    response = client.put(
+        "/api/v1/members/me",
+        json={"full_name": "Unauthorized Update"},
+    )
+
+    assert response.status_code == 401
+
+
+def test_put_profile_updates_authenticated_member(
+    db, authenticated_client, member
+):
+    user_id = member.user_id
+
+    response = authenticated_client.put(
+        "/api/v1/members/me",
+        json={
+            "full_name": "API Updated Member",
+            "phone": "+94 76 987 6543",
+            "faculty": "Science",
+            "department": "Mathematics",
+            "batch": "25",
+            "date_of_birth": "2003-08-20",
+            "emergency_contact_name": "Updated Contact",
+            "emergency_contact_phone": "+94 70 987 6543",
+        },
+    )
+
+    assert response.status_code == 200
+
+    result = response.json()
+
+    assert result["user_id"] == user_id
+    assert result["full_name"] == "API Updated Member"
+    assert result["faculty"] == "Science"
+    assert result["date_of_birth"] == "2003-08-20"
+
+    db.expire_all()
+
+    saved_user = db.get(User, user_id)
+    saved_profile = db.get(MemberProfile, user_id)
+
+    assert saved_user.full_name == "API Updated Member"
+    assert saved_profile.faculty == "Science"
+    assert saved_profile.department == "Mathematics"
+
+
+def test_put_profile_rejects_invalid_phone(
+    authenticated_client
+):
+    response = authenticated_client.put(
+        "/api/v1/members/me",
+        json={
+            "full_name": "Test Member",
+            "phone": "invalid-phone",
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_put_profile_rejects_missing_name(
+    authenticated_client
+):
+    response = authenticated_client.put(
+        "/api/v1/members/me",
+        json={"faculty": "Science"},
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "protected_field, value",
+    [
+        ("user_id", 999),
+        ("email", "changed@example.com"),
+        ("university_id", "CHANGED001"),
+        ("membership_status", "ACTIVE"),
+        ("category_id", 999),
+        ("account_status", "ACTIVE"),
+        ("password_hash", "changed-hash"),
+    ],
+)
+def test_put_profile_rejects_protected_fields(
+    authenticated_client,
+    protected_field,
+    value,
+):
+    response = authenticated_client.put(
+        "/api/v1/members/me",
+        json={
+            "full_name": "Unauthorized Change",
+            protected_field: value,
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_put_profile_returns_404_when_missing(
+    db, test_app, client
+):
+    user = User(
+        full_name="Original Name",
+        email="api-update-missing@example.com",
+        password_hash="test-placeholder-hash",
+    )
+
+    db.add(user)
+    db.flush()
+
+    test_app.dependency_overrides[
+        require_membership_user
+    ] = lambda: user
+
+    response = client.put(
+        "/api/v1/members/me",
+        json={"full_name": "Changed Name"},
+    )
+
+    assert response.status_code == 404
+
+    assert response.json()["detail"] == "Member profile not found"
+
+def test_profile_update_does_not_modify_another_member(
+    db, authenticated_client, member
+):
+    other_user = User(
+        full_name="Other Member",
+        email="other-api-member@example.com",
+        password_hash="test-placeholder-hash",
+    )
+
+    db.add(other_user)
+    db.flush()
+
+    other_user_id = other_user.user_id
+
+    other_profile = MemberProfile(
+        user_id=other_user_id,
+        university_id="OTHER240001",
+        faculty="Engineering",
+    )
+
+    db.add(other_profile)
+    db.flush()
+
+    response = authenticated_client.put(
+        "/api/v1/members/me",
+        json={
+            "full_name": "Updated Own Profile",
+            "faculty": "Science",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["user_id"] == member.user_id
+
+    db.expire_all()
+
+    saved_other_user = db.get(User, other_user_id)
+    saved_other_profile = db.get(
+        MemberProfile,
+        other_user_id,
+    )
+
+    assert saved_other_user.full_name == "Other Member"
+    assert saved_other_profile.faculty == "Engineering"
+
+def test_put_profile_commits_successful_update(
+    db, authenticated_client
+):
+    with patch.object(
+        db, "commit", wraps=db.commit
+    ) as commit_mock:
+        response = authenticated_client.put(
+            "/api/v1/members/me",
+            json={
+                "full_name": "Committed Member",
+                "faculty": "Science",
+            },
+        )
+
+        assert response.status_code == 200
+        commit_mock.assert_called_once()
+
+def test_put_profile_rolls_back_when_commit_fails(
+    db, test_app, member
+):
+    user_id = member.user_id
+    original_name = member.full_name
+
+    # Preserve the test setup inside the outer transaction.
+    db.commit()
+
+    test_app.dependency_overrides[
+        require_membership_user
+    ] = lambda: member
+
+    with TestClient(
+        test_app,
+        raise_server_exceptions=False,
+    ) as test_client:
+
+        with patch.object(
+            db,
+            "commit",
+            side_effect=SQLAlchemyError(
+                "Simulated commit failure"
+            ),
+        ):
+            with patch.object(
+                db,
+                "rollback",
+                wraps=db.rollback,
+            ) as rollback_mock:
+
+                response = test_client.put(
+                    "/api/v1/members/me",
+                    json={
+                        "full_name": "Failed Update",
+                        "faculty": "Science",
+                    },
+                )
+
+                assert response.status_code == 500
+                rollback_mock.assert_called_once()
+
+    db.expire_all()
+
+    saved_user = db.get(User, user_id)
+    saved_profile = db.get(MemberProfile, user_id)
+
+    assert saved_user.full_name == original_name
+    assert saved_profile.faculty == "Engineering"
