@@ -15,6 +15,19 @@ from decimal import Decimal
 
 import pytest
 
+from unittest.mock import patch
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.core.database import get_db
+from app.core.membership_auth import (
+    require_membership_user,
+    require_membership_admin,
+)
+from app.routers.membership import router
+
 from app.core.membership_constants import (
     MembershipStatus,
     MembershipFeeStatus,
@@ -648,3 +661,578 @@ def test_lifetime_membership_activation_dates(category):
 
     assert start_date is not None
     assert end_date is None
+
+@pytest.fixture
+def admin_user(db):
+    """Create a temporary administrator identity."""
+
+    user = User(
+        full_name="Test Administrator",
+        email="membership-admin@example.com",
+        password_hash="test-placeholder-hash",
+    )
+
+    db.add(user)
+    db.flush()
+
+    return user
+
+
+@pytest.fixture
+def test_app(db):
+    """Create an isolated application for admin API tests."""
+
+    app = FastAPI()
+
+    app.include_router(
+        router,
+        prefix="/api/v1",
+    )
+
+    def override_get_db():
+        yield db
+
+    app.dependency_overrides[get_db] = override_get_db
+
+    try:
+        yield app
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def client(test_app):
+    """Unauthenticated API client."""
+
+    with TestClient(test_app) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def member_client(test_app, create_member):
+    """Authenticated ordinary member without admin access."""
+
+    user, _ = create_member(100)
+
+    test_app.dependency_overrides[
+        require_membership_user
+    ] = lambda: user
+
+    with TestClient(test_app) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def admin_client(test_app, admin_user):
+    """Client with a test-only administrator identity."""
+
+    test_app.dependency_overrides[
+        require_membership_user
+    ] = lambda: admin_user
+
+    test_app.dependency_overrides[
+        require_membership_admin
+    ] = lambda: admin_user
+
+    with TestClient(test_app) as test_client:
+        yield test_client
+
+def test_admin_list_requires_authentication(client):
+    response = client.get("/api/v1/admin/members")
+
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Bearer"
+
+
+def test_admin_list_rejects_ordinary_member(member_client):
+    response = member_client.get("/api/v1/admin/members")
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Admin access required"
+
+
+def test_membership_review_requires_authentication(client):
+    response = client.patch(
+        "/api/v1/admin/members/1/status",
+        json={"membership_status": "REJECTED"},
+    )
+
+    assert response.status_code == 401
+
+
+def test_membership_review_rejects_ordinary_member(
+    member_client, create_member
+):
+    _, membership = create_member(1)
+
+    response = member_client.patch(
+        f"/api/v1/admin/members/{membership.membership_id}/status",
+        json={"membership_status": "REJECTED"},
+    )
+
+    assert response.status_code == 403
+
+    assert (
+        membership.membership_status
+        == MembershipStatus.PENDING
+    )
+
+def test_admin_endpoint_returns_membership_records(
+    admin_client, create_member
+):
+    user, membership = create_member(1)
+
+    response = admin_client.get(
+        "/api/v1/admin/members"
+    )
+
+    assert response.status_code == 200
+
+    result = next(
+        item
+        for item in response.json()
+        if item["membership"]["membership_id"]
+        == membership.membership_id
+    )
+
+    assert result["user_id"] == user.user_id
+    assert result["full_name"] == user.full_name
+    assert result["email"] == user.email
+    assert result["university_id"] == "ADMINTEST1"
+
+    assert (
+        result["membership"]["membership_status"]
+        == "PENDING"
+    )
+
+    assert result["fees"] == []
+
+
+@pytest.mark.parametrize(
+    "requested_status",
+    list(MembershipStatus),
+)
+def test_admin_endpoint_filters_by_status(
+    admin_client, create_member, requested_status
+):
+    matching_ids = []
+    other_ids = []
+
+    for number, membership_status in enumerate(
+        MembershipStatus, start=1
+    ):
+        _, membership = create_member(
+            number,
+            membership_status,
+        )
+
+        if membership_status == requested_status:
+            matching_ids.append(membership.membership_id)
+        else:
+            other_ids.append(membership.membership_id)
+
+    response = admin_client.get(
+        "/api/v1/admin/members",
+        params={"status": requested_status.value},
+    )
+
+    assert response.status_code == 200
+
+    results = response.json()
+
+    returned_ids = {
+        item["membership"]["membership_id"]
+        for item in results
+    }
+
+    assert set(matching_ids).issubset(returned_ids)
+    assert returned_ids.isdisjoint(other_ids)
+
+    assert all(
+        item["membership"]["membership_status"]
+        == requested_status.value
+        for item in results
+    )
+
+
+def test_admin_endpoint_rejects_invalid_status(admin_client):
+    response = admin_client.get(
+        "/api/v1/admin/members",
+        params={"status": "INVALID"},
+    )
+
+    assert response.status_code == 422
+
+
+def test_admin_endpoint_includes_fees_and_payments(
+    admin_client,
+    create_member,
+    create_fee,
+    create_payment,
+):
+    _, membership = create_member(1)
+
+    fee = create_fee(membership.membership_id)
+
+    payment = create_payment(
+        fee.fee_id,
+        "ADMIN-API-PAYMENT-001",
+    )
+
+    response = admin_client.get(
+        "/api/v1/admin/members"
+    )
+
+    assert response.status_code == 200
+
+    result = next(
+        item
+        for item in response.json()
+        if item["membership"]["membership_id"]
+        == membership.membership_id
+    )
+
+    assert len(result["fees"]) == 1
+
+    fee_data = result["fees"][0]
+
+    assert fee_data["fee_id"] == fee.fee_id
+    assert fee_data["amount_due"] == "1500.00"
+    assert fee_data["fee_status"] == "PENDING"
+
+    assert len(fee_data["payments"]) == 1
+
+    payment_data = fee_data["payments"][0]
+
+    assert payment_data["payment_id"] == payment.payment_id
+    assert payment_data["amount_paid"] == "1500.00"
+    assert payment_data["payment_status"] == "SUBMITTED"
+
+
+def test_admin_endpoint_excludes_sensitive_fields(
+    admin_client, create_member
+):
+    _, membership = create_member(1)
+
+    response = admin_client.get(
+        "/api/v1/admin/members"
+    )
+
+    assert response.status_code == 200
+
+    result = next(
+        item
+        for item in response.json()
+        if item["membership"]["membership_id"]
+        == membership.membership_id
+    )
+
+    assert "password_hash" not in result
+    assert "medical_notes" not in result
+    assert "emergency_contact_name" not in result
+    assert "emergency_contact_phone" not in result
+
+def test_admin_endpoint_rejects_pending_membership(
+    db, admin_client, admin_user, create_member
+):
+    _, membership = create_member(1)
+
+    membership_id = membership.membership_id
+    admin_id = admin_user.user_id
+
+    response = admin_client.patch(
+        f"/api/v1/admin/members/{membership_id}/status",
+        json={
+            "membership_status": "REJECTED",
+            "change_reason": "Application details incomplete",
+        },
+    )
+
+    assert response.status_code == 200
+
+    result = response.json()
+
+    assert result["membership_id"] == membership_id
+    assert result["membership_status"] == "REJECTED"
+    assert result["start_date"] is None
+    assert result["end_date"] is None
+
+    db.expire_all()
+
+    saved_membership = db.get(
+        Membership, membership_id
+    )
+
+    assert (
+        saved_membership.membership_status
+        == MembershipStatus.REJECTED
+    )
+
+    history = db.scalars(
+        select(MembershipHistory).where(
+            MembershipHistory.membership_id
+            == membership_id
+        )
+    ).one()
+
+    assert history.previous_status == MembershipStatus.PENDING
+    assert history.new_status == MembershipStatus.REJECTED
+    assert history.changed_by == admin_id
+    assert history.change_reason == "Application details incomplete"
+
+def test_admin_review_returns_404_for_missing_membership(
+    admin_client
+):
+    response = admin_client.patch(
+        "/api/v1/admin/members/-1/status",
+        json={"membership_status": "REJECTED"},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Membership not found"
+
+
+@pytest.mark.parametrize(
+    "existing_status",
+    [
+        MembershipStatus.ACTIVE,
+        MembershipStatus.REJECTED,
+        MembershipStatus.EXPIRED,
+        MembershipStatus.CANCELLED,
+    ],
+)
+def test_admin_review_rejects_invalid_transitions(
+    db, admin_client, create_member, existing_status
+):
+    _, membership = create_member(
+        1, existing_status
+    )
+
+    membership_id = membership.membership_id
+
+    # Preserve setup before testing endpoint rollback.
+    db.commit()
+
+    response = admin_client.patch(
+        f"/api/v1/admin/members/{membership_id}/status",
+        json={"membership_status": "REJECTED"},
+    )
+
+    assert response.status_code == 409
+
+    db.expire_all()
+
+    saved_membership = db.get(
+        Membership, membership_id
+    )
+
+    assert saved_membership.membership_status == existing_status
+
+    history = db.scalars(
+        select(MembershipHistory).where(
+            MembershipHistory.membership_id
+            == membership_id
+        )
+    ).all()
+
+    assert history == []
+
+def test_admin_endpoint_prevents_duplicate_review(
+    db, admin_client, create_member
+):
+    _, membership = create_member(1)
+
+    membership_id = membership.membership_id
+
+    url = (
+        f"/api/v1/admin/members/{membership_id}/status"
+    )
+
+    payload = {
+        "membership_status": "REJECTED",
+        "change_reason": "First review",
+    }
+
+    first_response = admin_client.patch(
+        url,
+        json=payload,
+    )
+
+    second_response = admin_client.patch(
+        url,
+        json=payload,
+    )
+
+    assert first_response.status_code == 200
+    assert second_response.status_code == 409
+
+    history = db.scalars(
+        select(MembershipHistory).where(
+            MembershipHistory.membership_id
+            == membership_id
+        )
+    ).all()
+
+    assert len(history) == 1
+
+def test_admin_endpoint_blocks_unconfigured_approval(
+    db, admin_client, create_member
+):
+    _, membership = create_member(1)
+
+    membership_id = membership.membership_id
+
+    db.commit()
+
+    response = admin_client.patch(
+        f"/api/v1/admin/members/{membership_id}/status",
+        json={"membership_status": "ACTIVE"},
+    )
+
+    assert response.status_code == 409
+
+    db.expire_all()
+
+    saved_membership = db.get(
+        Membership, membership_id
+    )
+
+    assert (
+        saved_membership.membership_status
+        == MembershipStatus.PENDING
+    )
+
+    assert saved_membership.start_date is None
+    assert saved_membership.end_date is None
+
+    history = db.scalars(
+        select(MembershipHistory).where(
+            MembershipHistory.membership_id
+            == membership_id
+        )
+    ).all()
+
+    assert history == []
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"membership_status": "PENDING"},
+        {"membership_status": "EXPIRED"},
+        {"membership_status": "CANCELLED"},
+        {"membership_status": "INVALID"},
+        {},
+        {
+            "membership_status": "REJECTED",
+            "changed_by": 999,
+        },
+        {
+            "membership_status": "REJECTED",
+            "start_date": "2026-01-01",
+        },
+        {
+            "membership_status": "REJECTED",
+            "change_reason": "x" * 501,
+        },
+    ],
+)
+def test_admin_review_rejects_invalid_payload(
+    admin_client, create_member, payload
+):
+    _, membership = create_member(1)
+
+    response = admin_client.patch(
+        f"/api/v1/admin/members/{membership.membership_id}/status",
+        json=payload,
+    )
+
+    assert response.status_code == 422
+
+    assert (
+        membership.membership_status
+        == MembershipStatus.PENDING
+    )
+
+def test_admin_review_commits_successful_update(
+    db, admin_client, create_member
+):
+    _, membership = create_member(1)
+
+    with patch.object(
+        db, "commit", wraps=db.commit
+    ) as commit_mock:
+
+        response = admin_client.patch(
+            f"/api/v1/admin/members/{membership.membership_id}/status",
+            json={"membership_status": "REJECTED"},
+        )
+
+        assert response.status_code == 200
+        commit_mock.assert_called_once()
+
+def test_admin_review_rolls_back_status_and_history(
+    db, test_app, admin_user, create_member
+):
+    _, membership = create_member(1)
+
+    membership_id = membership.membership_id
+
+    # Preserve fixtures inside the outer test transaction.
+    db.commit()
+
+    test_app.dependency_overrides[
+        require_membership_user
+    ] = lambda: admin_user
+
+    test_app.dependency_overrides[
+        require_membership_admin
+    ] = lambda: admin_user
+
+    with TestClient(
+        test_app,
+        raise_server_exceptions=False,
+    ) as test_client:
+
+        with patch.object(
+            db,
+            "commit",
+            side_effect=SQLAlchemyError(
+                "Simulated membership commit failure"
+            ),
+        ):
+            with patch.object(
+                db,
+                "rollback",
+                wraps=db.rollback,
+            ) as rollback_mock:
+
+                response = test_client.patch(
+                    f"/api/v1/admin/members/{membership_id}/status",
+                    json={
+                        "membership_status": "REJECTED",
+                        "change_reason": "Failed review",
+                    },
+                )
+
+                assert response.status_code == 500
+                rollback_mock.assert_called_once()
+
+    db.expire_all()
+
+    saved_membership = db.get(
+        Membership, membership_id
+    )
+
+    assert (
+        saved_membership.membership_status
+        == MembershipStatus.PENDING
+    )
+
+    history = db.scalars(
+        select(MembershipHistory).where(
+            MembershipHistory.membership_id
+            == membership_id
+        )
+    ).all()
+
+    assert history == []
