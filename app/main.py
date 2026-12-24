@@ -1,10 +1,20 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.core.config import settings
-from app.routers import auth, health
+from app.routers import auth, events, health
+from app.services.events import Conflict, NotFound
 
 app = FastAPI(title="Mora Hiking Club API")
+
+
+@app.exception_handler(NotFound)
+@app.exception_handler(Conflict)
+async def event_error(request: Request, exc: NotFound | Conflict):
+    code = 404 if isinstance(exc, NotFound) else 409
+    return JSONResponse(status_code=code, content={"detail": str(exc)})
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -17,3 +27,4 @@ app.add_middleware(
 API_PREFIX = "/api/v1"
 app.include_router(health.router, prefix=API_PREFIX)
 app.include_router(auth.router, prefix=f"{API_PREFIX}/auth")
+app.include_router(events.router, prefix=API_PREFIX)
