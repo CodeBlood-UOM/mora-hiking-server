@@ -1,6 +1,7 @@
 from fastapi import HTTPException
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
+from app.db.models.registration import User
 
 from app.db.models.achievements import (
     Achievement,
@@ -157,3 +158,79 @@ def get_leaderboard(db: Session):
     )
 
     return [dict(row) for row in result.mappings()]
+
+
+# 6. Get complete achievement details
+def get_achievement_details(
+    db: Session,
+    achievement: Achievement,
+):
+    member = db.get(User, achievement.user_id)
+
+    evidence = db.scalar(
+        select(AchievementEvidence)
+        .where(
+            AchievementEvidence.achievement_id
+            == achievement.achievement_id,
+            AchievementEvidence.evidence_type
+            == "CERTIFICATE",
+        )
+        .order_by(
+            AchievementEvidence.submitted_at.desc(),
+            AchievementEvidence.evidence_id.desc(),
+        )
+        .limit(1)
+    )
+
+    review = db.scalar(
+        select(AchievementReview)
+        .where(
+            AchievementReview.achievement_id
+            == achievement.achievement_id
+        )
+        .order_by(
+            AchievementReview.reviewed_at.desc(),
+            AchievementReview.review_id.desc(),
+        )
+        .limit(1)
+    )
+
+    points = db.scalars(
+        select(PointEntry.points_awarded)
+        .where(
+            PointEntry.achievement_id
+            == achievement.achievement_id,
+            PointEntry.entry_status == "ACTIVE",
+        )
+    ).all()
+
+    return {
+        "achievement_id": achievement.achievement_id,
+        "user_id": achievement.user_id,
+        "event_id": achievement.event_id,
+        "title": achievement.title,
+        "achievement_type": achievement.achievement_type,
+        "description": achievement.description,
+        "achievement_status": achievement.achievement_status,
+        "achieved_at": achievement.achieved_at,
+        "created_at": achievement.created_at,
+        "member_name": member.full_name if member else None,
+        "certificate_url": evidence.object_key if evidence else None,
+        "review_notes": review.review_notes if review else None,
+        "points_awarded": (
+            sum(points)
+            if achievement.achievement_status == "APPROVED"
+            else 0
+        ),
+    }
+
+
+# 7. Get active point rules
+def get_active_point_rules(db: Session):
+    statement = (
+        select(PointRule)
+        .where(PointRule.is_active.is_(True))
+        .order_by(PointRule.rule_name)
+    )
+
+    return db.scalars(statement).all()
