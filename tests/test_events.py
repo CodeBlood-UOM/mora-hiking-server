@@ -15,9 +15,10 @@ with patch.dict(os.environ, DATABASE_URL="sqlite://", SECRET_KEY=secrets.token_h
     from app.core.config import settings
     from app.core.database import get_db
     from app.db.base import ClubBase
-    from app.db.models import Role, User, UserRole
+    from app.db.models import Event, EventParticipant, Role, User, UserRole
     from app.main import app
-    from app.services.events import ACTIVE, ADMIN
+    from app.services.events import ACTIVE, ADMIN, PUBLISHED, REGISTERED
+    from scripts.seed import SAMPLE_EVENTS, seed_events
 
 START = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=14)
 END = START + timedelta(days=2)
@@ -53,6 +54,7 @@ def client():
             db.flush()
             with TestClient(app, base_url="http://testserver/api/v1/") as test:
                 test.accounts = users
+                test.db = db
                 try:
                     yield test
                 finally:
@@ -75,6 +77,31 @@ def event(client):
     result = client.post("/events", headers=auth(client), json=EVENT)
     assert result.status_code == 201, result.text
     return f"/events/{result.json()['id']}"
+
+
+def test_seed_publishes_events_once_and_preserves_edits(client):
+    ids = seed_events(client.db)
+    assert set(ids) == {item["title"] for item in SAMPLE_EVENTS}
+    first = client.db.get(Event, ids[SAMPLE_EVENTS[0]["title"]])
+    assert first.created_by == first.approved_by == client.accounts[0].user_id
+    first.description = "Updated trail notes"
+    client.db.flush()
+
+    assert seed_events(client.db) == ids
+    client.db.expire_all()
+    rows = client.get("/events").json()
+    assert len(rows) == len(SAMPLE_EVENTS)
+    assert all(row["event_status"] == PUBLISHED for row in rows)
+    assert {row["title"]: row["id"] for row in rows} == ids
+    assert rows[0]["description"] == "Updated trail notes"
+
+
+def test_seed_requires_active_admin(client):
+    client.accounts[0].account_status = "SUSPENDED"
+    client.db.flush()
+    with pytest.raises(RuntimeError, match="active admin"):
+        seed_events(client.db)
+    assert client.db.query(Event).count() == 0
 
 
 def test_schedule_and_public_reads(client, event):
@@ -102,6 +129,10 @@ def test_application_access_capacity_and_history(client, event):
         assert client.get("/applications/me", headers=headers).status_code == 401
     result = client.post(apply, headers=auth(client, 1))
     assert result.status_code == 201
+    participant = client.db.get(EventParticipant, result.json()["id"])
+    assert participant.user_id == client.accounts[1].user_id
+    assert participant.event_id == result.json()["event"]["id"]
+    assert participant.participation_status == result.json()["status"] == REGISTERED
     assert client.post(apply, headers=auth(client, 1)).status_code == 409
     assert client.get("/applications/me", headers=auth(client, 1)).json() == [result.json()]
     assert client.get("/applications/me", headers=auth(client, 2)).json() == []

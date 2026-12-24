@@ -67,6 +67,10 @@ Use the returned event ID for the other requests. A team contact defaults to the
 
 ## Integration notes
 
+For membership history, call `GET /api/v1/applications/me` with the signed-in member's bearer token. The server takes the user ID from the token. A successful response is an array ordered newest first, or `[]` when the member has no applications. Missing or invalid credentials return 401.
+
+Each entry contains `id` (the participation ID), `status` (initially `REGISTERED`), `created_at` (the registration time) and `event` (the same fields as `GET /events/{id}`). Use `event.id` to link to the event page.
+
 The current review uses immediate publication by an active admin, up to two hospitals, and signed-in access to contact numbers. Pending and active accounts can apply. Suspended and inactive accounts cannot. These are the review defaults. The broader approval and payment workflows are outside this module.
 
 The shared login router is still separate from the normalized schema. The event dependency verifies the club token format (HS256 with an expiring string user ID in `sub`) and looks up the user and roles in the migrated database. When shared auth is integrated, use its dependencies with the same checks. The event branch does not issue tokens.

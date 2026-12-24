@@ -14,4 +14,6 @@ FastAPI backend for the Mora Hiking Club system.
 Check: http://localhost:8000/api/v1/health
 API docs: http://localhost:8000/docs
 
-The [events review guide](docs/events.md) covers the API contract, test commands, permissions and a code walkthrough. Use Alembic for this schema. The old `scripts/seed.py` targets the prototype tables.
+The [events review guide](docs/events.md) covers the API contract, test commands, permissions and a code walkthrough.
+
+To load five sample events into a migrated development database, run `python -m scripts.seed --events-only`. The script uses the active admin with the lowest user ID as creator and approver. It stops if there is no active admin. Reruns skip events with the same title and start time and preserve existing edits. Use the flag to skip the prototype gallery seeder.
