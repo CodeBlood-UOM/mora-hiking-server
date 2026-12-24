@@ -27,6 +27,9 @@ from app.schemas.membership import (
 from app.services.membership_dates import (
     calculate_membership_end_date,
 )
+from app.services.membership_eligibility import (
+    ensure_membership_payment_eligible,
+)
 from app.services.membership_errors import (
     MembershipNotFoundError,
     InvalidMembershipTransitionError,
@@ -416,3 +419,29 @@ def calculate_membership_activation_dates(
     )
 
     return start_date, end_date
+
+def prepare_membership_activation(
+    db: Session,
+    membership: Membership,
+    category: MembershipCategory,
+) -> tuple[date, date | None]:
+    """Validate provisional activation requirements and calculate dates."""
+
+    if membership.membership_status != MembershipStatus.PENDING:
+        raise InvalidMembershipTransitionError(
+            "Only pending memberships can be activated"
+        )
+
+    if membership.category_id != category.category_id:
+        raise MembershipApprovalBlockedError(
+            "Membership category does not match"
+        )
+
+    ensure_membership_payment_eligible(
+        db,
+        membership.membership_id,
+    )
+
+    return calculate_membership_activation_dates(
+        category
+    )

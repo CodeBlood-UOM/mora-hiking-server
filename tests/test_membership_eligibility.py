@@ -1,4 +1,5 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 from decimal import Decimal
 
 import pytest
@@ -23,6 +24,13 @@ from app.services.membership_eligibility import (
 )
 from app.services.membership_errors import (
     MembershipApprovalBlockedError,
+    InvalidMembershipTransitionError,
+)
+from app.services.membership import (
+    prepare_membership_activation,
+)
+from app.services.membership_dates import (
+    calculate_membership_end_date,
 )
 
 
@@ -533,6 +541,243 @@ def test_eligibility_check_does_not_activate_membership(
 
     assert membership.start_date is None
     assert membership.end_date is None
+
+    assert fee.fee_status == MembershipFeeStatus.PAID
+
+    assert (
+        payment.payment_status
+        == MembershipPaymentStatus.VERIFIED
+    )
+
+    history = db.scalars(
+        select(MembershipHistory).where(
+            MembershipHistory.membership_id
+            == membership.membership_id
+        )
+    ).all()
+
+    assert history == []
+
+def test_prepare_annual_membership_activation(
+    db,
+    category,
+    create_membership,
+    create_fee,
+    create_payment,
+):
+    membership = create_membership()
+
+    fee = create_fee(membership.membership_id)
+    create_payment(fee.fee_id)
+
+    before = datetime.now(
+        ZoneInfo("Asia/Colombo")
+    ).date()
+
+    start_date, end_date = prepare_membership_activation(
+        db, membership, category
+    )
+
+    after = datetime.now(
+        ZoneInfo("Asia/Colombo")
+    ).date()
+
+    assert isinstance(start_date, date)
+    assert before <= start_date <= after
+
+    assert end_date == calculate_membership_end_date(
+        start_date, 12
+    )
+
+
+def test_prepare_lifetime_membership_activation(
+    db,
+    category,
+    create_membership,
+    create_fee,
+    create_payment,
+):
+    category.duration_months = None
+    db.flush()
+
+    membership = create_membership()
+
+    fee = create_fee(membership.membership_id)
+    create_payment(fee.fee_id)
+
+    before = datetime.now(
+        ZoneInfo("Asia/Colombo")
+    ).date()
+
+    start_date, end_date = prepare_membership_activation(
+        db, membership, category
+    )
+
+    after = datetime.now(
+        ZoneInfo("Asia/Colombo")
+    ).date()
+
+    assert before <= start_date <= after
+    assert end_date is None
+
+
+@pytest.mark.parametrize(
+    "membership_status",
+    [
+        MembershipStatus.ACTIVE,
+        MembershipStatus.EXPIRED,
+        MembershipStatus.REJECTED,
+        MembershipStatus.CANCELLED,
+    ],
+)
+def test_prepare_activation_rejects_non_pending_membership(
+    db,
+    category,
+    create_membership,
+    create_fee,
+    create_payment,
+    membership_status,
+):
+    membership = create_membership()
+
+    membership.membership_status = membership_status
+    db.flush()
+
+    fee = create_fee(membership.membership_id)
+    create_payment(fee.fee_id)
+
+    with pytest.raises(
+        InvalidMembershipTransitionError,
+        match="Only pending memberships can be activated",
+    ):
+        prepare_membership_activation(
+            db, membership, category
+        )
+
+
+def test_prepare_activation_rejects_wrong_category(
+    db,
+    create_membership,
+    create_fee,
+    create_payment,
+):
+    membership = create_membership()
+
+    fee = create_fee(membership.membership_id)
+    create_payment(fee.fee_id)
+
+    wrong_category = MembershipCategory(
+        category_name="Incorrect Activation Category",
+        membership_fee=Decimal("1500.00"),
+        duration_months=None,
+        is_active=True,
+    )
+
+    db.add(wrong_category)
+    db.flush()
+
+    with pytest.raises(
+        MembershipApprovalBlockedError,
+        match="Membership category does not match",
+    ):
+        prepare_membership_activation(
+            db, membership, wrong_category
+        )
+
+
+def test_prepare_activation_without_fees_is_blocked(
+    db,
+    category,
+    create_membership,
+):
+    membership = create_membership()
+
+    with pytest.raises(
+        MembershipApprovalBlockedError,
+        match="No membership fee records found",
+    ):
+        prepare_membership_activation(
+            db, membership, category
+        )
+
+
+def test_prepare_activation_without_payment_is_blocked(
+    db,
+    category,
+    create_membership,
+    create_fee,
+):
+    membership = create_membership()
+
+    create_fee(membership.membership_id)
+
+    with pytest.raises(
+        MembershipApprovalBlockedError,
+        match="A membership fee has no verified payment",
+    ):
+        prepare_membership_activation(
+            db, membership, category
+        )
+
+
+def test_prepare_activation_with_insufficient_payment_is_blocked(
+    db,
+    category,
+    create_membership,
+    create_fee,
+    create_payment,
+):
+    membership = create_membership()
+
+    fee = create_fee(membership.membership_id)
+
+    create_payment(
+        fee.fee_id,
+        amount="1499.99",
+    )
+
+    with pytest.raises(
+        MembershipApprovalBlockedError,
+        match="no sufficient verified individual payment",
+    ):
+        prepare_membership_activation(
+            db, membership, category
+        )
+
+
+def test_prepare_activation_does_not_modify_membership(
+    db,
+    category,
+    create_membership,
+    create_fee,
+    create_payment,
+):
+    membership = create_membership()
+
+    fee = create_fee(membership.membership_id)
+    payment = create_payment(fee.fee_id)
+
+    original_updated_at = membership.updated_at
+
+    start_date, end_date = prepare_membership_activation(
+        db, membership, category
+    )
+
+    assert start_date is not None
+    assert end_date is not None
+
+    db.refresh(membership)
+    db.refresh(fee)
+    db.refresh(payment)
+
+    assert (
+        membership.membership_status
+        == MembershipStatus.PENDING
+    )
+
+    assert membership.start_date is None
+    assert membership.end_date is None
+    assert membership.updated_at == original_updated_at
 
     assert fee.fee_status == MembershipFeeStatus.PAID
 
