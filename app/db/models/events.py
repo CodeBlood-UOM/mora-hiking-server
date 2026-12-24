@@ -228,6 +228,7 @@ class ParticipationConfirmationRequest(ClubBase):
 class EventSession(ClubBase):
     __tablename__ = "event_sessions"
     __table_args__ = (
+        CheckConstraint("session_type IN ('SESSION', 'CAMPING')", name="session_type_valid"),
         CheckConstraint(
             "end_datetime IS NULL OR end_datetime >= start_datetime",
             name="session_end_after_start",
@@ -239,6 +240,7 @@ class EventSession(ClubBase):
         ForeignKey("events.event_id", ondelete="CASCADE"), nullable=False, index=True
     )
     session_title: Mapped[str] = mapped_column(String(200), nullable=False)
+    session_type: Mapped[str] = mapped_column(String(16), nullable=False, server_default="SESSION")
     description: Mapped[str | None] = mapped_column(Text)
     location: Mapped[str | None] = mapped_column(String(200))
     start_datetime: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

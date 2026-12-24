@@ -1,44 +1,46 @@
+import argparse
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.core.database import SessionLocal
-from app.models import Event, GalleryItem
+from app.db.models import Event, Role, User, UserRole
+from app.services.events import ACTIVE, ADMIN, PUBLISHED
 
 SAMPLE_EVENTS = [
     {
         "title": "Knuckles Mountain Adventure",
         "description": "Explore the beautiful mountain trails of the Knuckles range.",
         "location": "Knuckles Mountain Range",
-        "event_date": datetime(2027, 1, 16, 6, 0, tzinfo=timezone.utc),
+        "start_datetime": datetime(2027, 1, 16, 6, 0, tzinfo=timezone.utc),
         "category": "Hiking",
     },
     {
         "title": "Hanthana Sunrise Hike",
         "description": "Enjoy an early morning hike and stunning sunrise views.",
         "location": "Hanthana, Kandy",
-        "event_date": datetime(2027, 1, 23, 5, 30, tzinfo=timezone.utc),
+        "start_datetime": datetime(2027, 1, 23, 5, 30, tzinfo=timezone.utc),
         "category": "Hiking",
     },
     {
         "title": "Riverston Nature Trail",
         "description": "Discover the natural beauty and scenic landscapes of Riverston.",
         "location": "Riverston, Matale",
-        "event_date": datetime(2027, 2, 6, 7, 0, tzinfo=timezone.utc),
+        "start_datetime": datetime(2027, 2, 6, 7, 0, tzinfo=timezone.utc),
         "category": "Nature",
     },
     {
         "title": "Adam's Peak Preparation Hike",
         "description": "A preparation hike focused on endurance and group coordination.",
         "location": "Sri Pada",
-        "event_date": datetime(2027, 2, 13, 6, 0, tzinfo=timezone.utc),
+        "start_datetime": datetime(2027, 2, 13, 6, 0, tzinfo=timezone.utc),
         "category": "Training",
     },
     {
         "title": "Horton Plains Exploration",
         "description": "Explore the beautiful trails and landscapes of Horton Plains.",
         "location": "Horton Plains, Nuwara Eliya",
-        "event_date": datetime(2027, 2, 20, 6, 30, tzinfo=timezone.utc),
+        "start_datetime": datetime(2027, 2, 20, 6, 30, tzinfo=timezone.utc),
         "category": "Nature",
     },
 ]
@@ -66,16 +68,35 @@ SAMPLE_GALLERY_ITEMS = [
     },
 ]
 
-def seed_events(db):
+
+def seed_events(db) -> dict[str, int]:
+    admin_id = db.scalar(
+        select(User.user_id)
+        .join(UserRole, UserRole.user_id == User.user_id)
+        .join(Role, Role.role_id == UserRole.role_id)
+        .where(User.account_status == ACTIVE, func.upper(Role.role_name) == ADMIN)
+        .order_by(User.user_id)
+        .limit(1)
+    )
+    if admin_id is None:
+        raise RuntimeError("Event seeding requires an existing active admin in users and user_roles.")
+
+    now = datetime.now(timezone.utc)
     event_ids = {}
 
     for event_data in SAMPLE_EVENTS:
         event = db.scalar(
-            select(Event).where(Event.title == event_data["title"])
+            select(Event).where(
+                Event.title == event_data["title"],
+                Event.start_datetime == event_data["start_datetime"],
+            )
         )
 
         if event is None:
-            event = Event(**event_data)
+            event = Event(
+                **event_data, created_by=admin_id, approved_by=admin_id,
+                event_status=PUBLISHED, approved_at=now, published_at=now,
+            )
             db.add(event)
             db.flush()
 
@@ -83,12 +104,14 @@ def seed_events(db):
         else:
             print(f"Skipped existing event: {event.title}")
 
-        event_ids[event.title] = event.id
+        event_ids[event.title] = event.event_id
 
     return event_ids
 
 
 def seed_gallery_items(db, event_ids):
+    from app.models import GalleryItem
+
     for item_data in SAMPLE_GALLERY_ITEMS:
         existing_item = db.scalar(
             select(GalleryItem).where(
@@ -119,11 +142,15 @@ def seed_gallery_items(db, event_ids):
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Load club sample data.")
+    parser.add_argument("--events-only", action="store_true", help="Seed only the events table.")
+    args = parser.parse_args()
     db = SessionLocal()
 
     try:
         event_ids = seed_events(db)
-        seed_gallery_items(db, event_ids)
+        if not args.events_only:
+            seed_gallery_items(db, event_ids)
 
         db.commit()
 
