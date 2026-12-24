@@ -7,8 +7,14 @@ These endpoints use the existing `Event`, `EventApplication` and `User` models o
 | `GET /api/v1/events` | Public | Calendar in chronological order |
 | `GET /api/v1/events/{id}` | Public | One event or 404 |
 | `POST /api/v1/events` | Active admin | Creates a public event and records the authenticated user as creator |
-| `POST /api/v1/events/{id}/apply` | Active member | Applies once before the start time |
-| `GET /api/v1/events/applications/me` | Active account | The caller’s applications, most recent first |
+| `POST /api/v1/events/{id}/apply` | Signed-in user | Applies once before the start time |
+| `GET /api/v1/applications/me` | Signed-in user | The caller’s applications, most recent first |
+
+### Membership integration
+
+Member 2 can request `GET /api/v1/applications/me` with an `Authorization: Bearer <token>` header. The response is an array of objects containing `id`, `status`, `created_at` and a nested `event` matching the web app's `HikeEvent` type. An empty history returns `[]`. The previous `/api/v1/events/applications/me` path remains a compatibility alias.
+
+The server takes the applicant's identity from the signed token. Both pending and active users can apply in this release. Missing, invalid and expired tokens return 401. An unknown event returns 404. A duplicate application or an event that has started returns 409. The database enforces one application per user and event, including simultaneous requests.
 
 ## Integration
 
@@ -28,7 +34,7 @@ Send an event with a future start time and explicit UTC offset.
 }
 ```
 
-Check for a 201 response, then look up its ID in the public calendar. Sign in as an active member and apply with an empty request body. The first request should return 201 and a repeat should return 409. An application records interest with status `applied` and does not confirm attendance.
+Check for a 201 response, then look up its ID in the public calendar. Sign in as a member and apply with an empty request body. The first request should return 201 and a repeat should return 409. An application records interest with status `applied` and does not confirm attendance.
 
 ## Automated checks
 

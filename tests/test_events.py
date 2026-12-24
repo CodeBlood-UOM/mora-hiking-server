@@ -5,7 +5,6 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import jwt
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
@@ -15,7 +14,7 @@ with patch.dict(os.environ, DATABASE_URL="sqlite://", SECRET_KEY=secrets.token_h
     from app.core.config import settings
     from app.core.database import Base, get_db
     from app.models import Event, User
-    from app.routers import events
+    from app.main import app
 
 
 class EventTests(unittest.TestCase):
@@ -37,10 +36,10 @@ class EventTests(unittest.TestCase):
             with self.session() as db:
                 yield db
 
-        app = FastAPI()
-        app.include_router(events.router, prefix="/events")
-        app.dependency_overrides[get_db] = database
-        self.client = TestClient(app)
+        overrides = patch.dict(app.dependency_overrides, {get_db: database})
+        overrides.start()
+        self.addCleanup(overrides.stop)
+        self.client = TestClient(app, base_url="http://testserver/api/v1/")
         self.addCleanup(self.client.close)
         self.future = datetime.now(timezone.utc) + timedelta(days=2)
         self.payload = {
@@ -88,22 +87,43 @@ class EventTests(unittest.TestCase):
         ]:
             result = self.client.post("/events", json=self.payload, headers=headers)
             self.assertEqual(result.status_code, expected)
-        self.assertEqual(self.client.get("/events/applications/me").status_code, 401)
+        self.assertEqual(self.client.get("/applications/me").status_code, 401)
+
+    def test_public_api_paths(self):
+        paths = app.openapi()["paths"]
+        for path in ["/events", "/events/{event_id}", "/events/{event_id}/apply", "/applications/me"]:
+            self.assertIn("/api/v1" + path, paths)
+
+    def test_application_requires_valid_login(self):
+        self.create()
+        for headers in [{}, {"Authorization": "Bearer invalid"}, self.auth(2, -60), self.auth(99)]:
+            with self.subTest(headers_present=bool(headers)):
+                response = self.client.post("/events/1/apply", headers=headers)
+                self.assertEqual(response.status_code, 401)
+                self.assertEqual(response.headers["www-authenticate"], "Bearer")
+                self.assertEqual(self.client.get("/applications/me", headers=headers).status_code, 401)
+        self.assertEqual(self.client.get("/applications/me", headers=self.auth(2)).json(), [])
+
+    def test_pending_member_can_apply_after_login(self):
+        event = self.create().json()
+        result = self.client.post("/events/1/apply", headers=self.auth(4))
+        self.assertEqual(result.status_code, 201)
+        self.assertEqual(result.json()["event"], event)
+        self.assertEqual(self.client.get("/applications/me", headers=self.auth(4)).json(), [result.json()])
 
     def test_member_applications_are_private_and_unique(self):
         event = self.create().json()
         path = "/events/1/apply"
         self.assertEqual(self.client.post(path).status_code, 401)
-        self.assertEqual(self.client.post(path, headers=self.auth(4)).status_code, 403)
-        self.assertEqual(self.client.post(path, headers=self.auth(1)).status_code, 403)
         self.assertEqual(self.client.post("/events/99/apply", headers=self.auth(2)).status_code, 404)
         result = self.client.post(path, headers=self.auth(2))
         self.assertEqual(result.status_code, 201)
         self.assertEqual(result.json()["event"], event)
         self.assertEqual(result.json()["status"], "applied")
         self.assertEqual(self.client.post(path, headers=self.auth(2)).status_code, 409)
-        mine = "/events/applications/me"
+        mine = "/applications/me"
         self.assertEqual(self.client.get(mine, headers=self.auth(2)).json(), [result.json()])
+        self.assertEqual(self.client.get("/events/applications/me", headers=self.auth(2)).json(), [result.json()])
         self.assertEqual(self.client.get(mine, headers=self.auth(3)).json(), [])
         self.assertEqual(self.client.post(path, headers=self.auth(3)).status_code, 201)
 

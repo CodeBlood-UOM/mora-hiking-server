@@ -18,7 +18,7 @@ Database = Annotated[Session, Depends(get_db)]
 bearer = HTTPBearer(auto_error=False)
 
 
-def active_user(
+def signed_in_user(
     db: Database,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
 ) -> User:
@@ -41,23 +41,21 @@ def active_user(
     user = db.get(User, user_id)
     if not user:
         raise unauthorized
-    if user.status != "active":
-        raise HTTPException(status_code=403, detail="An active club account is required.")
     return user
 
 
-CurrentUser = Annotated[User, Depends(active_user)]
+CurrentUser = Annotated[User, Depends(signed_in_user)]
 
 
-@router.get("", response_model=list[EventOut])
+@router.get("/events", response_model=list[EventOut])
 def list_events(db: Database):
     return db.scalars(select(Event).order_by(Event.event_date, Event.id)).all()
 
 
-@router.post("", response_model=EventOut, status_code=status.HTTP_201_CREATED)
+@router.post("/events", response_model=EventOut, status_code=status.HTTP_201_CREATED)
 def create_event(data: EventCreate, db: Database, user: CurrentUser):
-    if user.role != "admin":
-        raise HTTPException(status_code=403, detail="Only admins can create events.")
+    if user.role != "admin" or user.status != "active":
+        raise HTTPException(status_code=403, detail="Only active admins can create events.")
     event = Event(**data.model_dump(), created_by=user.id)
     db.add(event)
     db.commit()
@@ -73,6 +71,7 @@ def application_out(application: EventApplication, event: Event) -> ApplicationO
 
 
 @router.get("/applications/me", response_model=list[ApplicationOut])
+@router.get("/events/applications/me", response_model=list[ApplicationOut], include_in_schema=False)
 def my_applications(db: Database, user: CurrentUser):
     rows = db.execute(
         select(EventApplication, Event)
@@ -83,7 +82,7 @@ def my_applications(db: Database, user: CurrentUser):
     return [application_out(application, event) for application, event in rows]
 
 
-@router.get("/{event_id}", response_model=EventOut)
+@router.get("/events/{event_id}", response_model=EventOut)
 def get_event(event_id: int, db: Database) -> Event:
     event = db.get(Event, event_id) if 0 < event_id <= 2_147_483_647 else None
     if not event:
@@ -91,10 +90,8 @@ def get_event(event_id: int, db: Database) -> Event:
     return event
 
 
-@router.post("/{event_id}/apply", response_model=ApplicationOut, status_code=status.HTTP_201_CREATED)
+@router.post("/events/{event_id}/apply", response_model=ApplicationOut, status_code=status.HTTP_201_CREATED)
 def apply_for_event(event_id: int, db: Database, user: CurrentUser):
-    if user.role != "member":
-        raise HTTPException(status_code=403, detail="Use a member account to apply.")
     event = get_event(event_id, db)
     if EventOut.model_validate(event).event_date <= datetime.now(timezone.utc):
         raise HTTPException(status_code=409, detail="Applications have closed for this event.")

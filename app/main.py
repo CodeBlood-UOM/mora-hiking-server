@@ -27,6 +27,6 @@ app.add_middleware(
 
 API_PREFIX = "/api/v1"
 app.include_router(health.router, prefix=API_PREFIX)
-app.include_router(events.router, prefix=f"{API_PREFIX}/events")
+app.include_router(events.router, prefix=API_PREFIX)
 # Each member adds ONE line below for their router, for example:
 # app.include_router(auth.router, prefix=f"{API_PREFIX}/auth")

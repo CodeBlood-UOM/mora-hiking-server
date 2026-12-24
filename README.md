@@ -12,3 +12,7 @@ FastAPI backend for the Mora Hiking Club system.
 
 Check: http://localhost:8000/api/v1/health
 API docs: http://localhost:8000/docs
+
+## Events
+
+See the [events API and test guide](docs/events.md) for the public calendar, signed-in applications, and the `GET /api/v1/applications/me` contract used by membership.
