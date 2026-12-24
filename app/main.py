@@ -1,21 +1,20 @@
-from contextlib import asynccontextmanager
-
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
-from app import models  # noqa: F401  (registers the tables)
 from app.core.config import settings
-from app.core.database import Base, engine
-from app.routers import health
+from app.routers import events, health
+from app.services.events import Conflict, NotFound
+
+app = FastAPI(title="Mora Hiking Club API")
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    Base.metadata.create_all(bind=engine)
-    yield
+@app.exception_handler(NotFound)
+@app.exception_handler(Conflict)
+async def event_error(request: Request, exc: NotFound | Conflict):
+    code = 404 if isinstance(exc, NotFound) else 409
+    return JSONResponse(status_code=code, content={"detail": str(exc)})
 
-
-app = FastAPI(title="Mora Hiking Club API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -27,5 +26,4 @@ app.add_middleware(
 
 API_PREFIX = "/api/v1"
 app.include_router(health.router, prefix=API_PREFIX)
-# Each member adds ONE line below for their router, for example:
-# app.include_router(auth.router, prefix=f"{API_PREFIX}/auth")
+app.include_router(events.router, prefix=API_PREFIX)
