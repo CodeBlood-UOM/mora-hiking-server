@@ -1,5 +1,5 @@
 from sqlalchemy import case, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, raiseload
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
@@ -266,6 +266,7 @@ def get_admin_members(
             Membership,
             MembershipCategory,
         )
+        .options(raiseload(User.roles))
         .join(
             MemberProfile,
             User.user_id == MemberProfile.user_id,
