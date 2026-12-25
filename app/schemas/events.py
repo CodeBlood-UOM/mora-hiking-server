@@ -7,6 +7,7 @@ from pydantic import (
     field_validator, model_validator,
 )
 
+# Keep IDs within the range of positive integers the database can store.
 RecordId = Annotated[int, Field(gt=0, le=2_147_483_647)]
 Name = Annotated[str, StringConstraints(min_length=1, max_length=200)]
 Notes = Annotated[str, StringConstraints(max_length=5000)]
@@ -18,16 +19,19 @@ class SessionType(StrEnum):
 
 
 class Request(BaseModel):
+    # Trim text and reject extra fields, such as a creator ID sent by the browser.
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
 
     @field_validator("*")
     @classmethod
     def valid_text(cls, value):
+        # PostgreSQL cannot store this character in a text field.
         if isinstance(value, str) and "\x00" in value:
             raise ValueError("Remove null characters from the text")
         return value
 
 
+# Events and sessions share the same date checks.
 class TimeRange(Request):
     start_datetime: AwareDatetime
     end_datetime: AwareDatetime | None = None
@@ -35,6 +39,7 @@ class TimeRange(Request):
     @field_validator("start_datetime", "end_datetime")
     @classmethod
     def utc_time(cls, value: datetime | None):
+        # Convert every time to UTC so we can compare dates from different time zones.
         return value.astimezone(timezone.utc) if value else None
 
     @model_validator(mode="after")
@@ -47,6 +52,7 @@ class TimeRange(Request):
 
 
 class EventCreate(TimeRange):
+    # Older forms send event_date. Both names refer to the start of the event.
     start_datetime: AwareDatetime = Field(validation_alias=AliasChoices("start_datetime", "event_date"))
     title: Name
     location: Name
@@ -55,6 +61,7 @@ class EventCreate(TimeRange):
     max_participants: RecordId | None = None
 
 
+# Read event_id and start_datetime from the database and send id and event_date to the page.
 class EventOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int = Field(validation_alias=AliasChoices("event_id", "id"))
@@ -69,6 +76,7 @@ class EventOut(BaseModel):
 
 
 class ApplicationOut(BaseModel):
+    # Use id to identify the application and event.id to open the trip.
     id: int
     status: str
     created_at: datetime
@@ -81,6 +89,7 @@ class ContactBase(Request):
     @field_validator("phone")
     @classmethod
     def normalize_phone(cls, value: str) -> str:
+        # Remove spaces and brackets so two formats of the same number match.
         digits = "".join(c for c in value if c.isdigit())
         if not 7 <= len(digits) <= 15:
             raise ValueError("Enter a phone number with 7 to 15 digits")
@@ -99,6 +108,7 @@ class TeamContactCreate(ContactBase):
     user_id: RecordId | None = None
 
 
+# The kind field tells us which details to check for a hospital or a team member.
 ContactCreate = Annotated[HospitalCreate | TeamContactCreate, Field(discriminator="kind")]
 
 
@@ -119,6 +129,7 @@ class SessionCreate(TimeRange):
 
     @model_validator(mode="after")
     def camping_end(self) -> Self:
+        # A camp needs a departure time. A regular session can have just a start time.
         if self.session_type == SessionType.CAMPING and self.end_datetime is None:
             raise ValueError("Include the campsite departure time")
         return self

@@ -9,6 +9,7 @@ from app.services.events import Conflict, NotFound
 app = FastAPI(title="Mora Hiking Club API")
 
 
+# A missing event gives 404. A conflict, such as a full trip, gives 409.
 @app.exception_handler(NotFound)
 @app.exception_handler(Conflict)
 async def event_error(request: Request, exc: NotFound | Conflict):
@@ -27,4 +28,5 @@ app.add_middleware(
 API_PREFIX = "/api/v1"
 app.include_router(health.router, prefix=API_PREFIX)
 app.include_router(auth.router, prefix=f"{API_PREFIX}/auth")
+# The events router also handles /applications/me, so both paths start with /api/v1.
 app.include_router(events.router, prefix=API_PREFIX)

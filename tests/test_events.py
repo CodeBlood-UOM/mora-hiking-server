@@ -11,6 +11,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+# Load the app with test settings so these tests do not need a real login key.
 with patch.dict(os.environ, DATABASE_URL="sqlite://", SECRET_KEY=secrets.token_hex(32)):
     from app.core.config import settings
     from app.core.database import get_db
@@ -20,6 +21,7 @@ with patch.dict(os.environ, DATABASE_URL="sqlite://", SECRET_KEY=secrets.token_h
     from app.services.events import ACTIVE, ADMIN, PUBLISHED, REGISTERED
     from scripts.seed import SAMPLE_EVENTS, seed_events
 
+# Keep the test trip in the future, even when someone runs these tests next year.
 START = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=14)
 END = START + timedelta(days=2)
 EVENT = dict(title="Hanthana", location="Kandy", category="Hiking", max_participants=2,
@@ -30,7 +32,7 @@ CAMP = dict(session_title="Ridge campsite", session_type="CAMPING", location="Up
 
 @pytest.fixture
 def client():
-    # Only an explicit test URL opts in to PostgreSQL. Each test rolls back its data.
+    # Use SQLite unless a separate test database is supplied.
     url = os.getenv("EVENT_TEST_DATABASE_URL")
     if url:
         engine = create_engine(url)
@@ -38,6 +40,7 @@ def client():
         engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
         ClubBase.metadata.create_all(engine)
     with engine.connect() as connection, connection.begin() as transaction:
+        # The API and the test share one session. We undo the test data at the end.
         with Session(connection, join_transaction_mode="create_savepoint") as db:
             app.dependency_overrides[get_db] = lambda: db
             role = db.query(Role).filter_by(role_name=ADMIN).first() or Role(role_name=ADMIN)
@@ -64,6 +67,7 @@ def client():
 
 
 def auth(client, index=0, seconds=300):
+    # The index picks the test user. Negative seconds give us an expired token.
     token = jwt.encode(
         {"sub": str(client.accounts[index].user_id),
          "exp": datetime.now(timezone.utc) + timedelta(seconds=seconds)},
@@ -87,6 +91,7 @@ def test_seed_publishes_events_once_and_preserves_edits(client):
     first.description = "Updated trail notes"
     client.db.flush()
 
+    # A second run should keep the same IDs and the edited trail notes.
     assert seed_events(client.db) == ids
     client.db.expire_all()
     rows = client.get("/events").json()
@@ -108,12 +113,14 @@ def test_schedule_and_public_reads(client, event):
     detail = client.get(event).json()
     assert detail["title"] == EVENT["title"]
     assert detail in client.get("/events").json()
+    # A valid ID can be missing (404). An ID too large for the database is invalid (422).
     assert client.get("/events/2147483647").status_code == 404
     assert client.get("/events/2147483648").status_code == 422
     assert client.get("/events/access", headers=auth(client)).json()["can_manage"]
     assert not client.get("/events/access", headers=auth(client, 1)).json()["can_manage"]
 
 
+# Start with a valid event and change one field per test.
 @pytest.mark.parametrize("changes", [
     {"title": " "}, {"max_participants": 0}, {"end_datetime": START.isoformat()},
     {"start_datetime": "2020-01-01T08:00:00Z"}, {"location": "A\x00B"}, {"created_by": 42},
@@ -124,23 +131,28 @@ def test_invalid_event(client, changes):
 
 def test_application_access_capacity_and_history(client, event):
     apply = event + "/apply"
+    # Check a guest, an expired login and a suspended account.
     for headers in [{}, auth(client, 1, -1), auth(client, 3)]:
         assert client.post(apply, headers=headers).status_code == 401
         assert client.get("/applications/me", headers=headers).status_code == 401
     result = client.post(apply, headers=auth(client, 1))
     assert result.status_code == 201
+    # Check the saved row as well as the response the browser receives.
     participant = client.db.get(EventParticipant, result.json()["id"])
     assert participant.user_id == client.accounts[1].user_id
     assert participant.event_id == result.json()["event"]["id"]
     assert participant.participation_status == result.json()["status"] == REGISTERED
     assert client.post(apply, headers=auth(client, 1)).status_code == 409
     assert client.get("/applications/me", headers=auth(client, 1)).json() == [result.json()]
+    # The second member cannot see the first member's application.
     assert client.get("/applications/me", headers=auth(client, 2)).json() == []
+    # The second member takes the last place. Even the admin cannot take a third.
     assert client.post(apply, headers=auth(client, 2)).status_code == 201
     assert client.post(apply, headers=auth(client)).status_code == 409
 
 
 def test_admin_writes_only(client, event):
+    # Try each admin action as a guest (401) and as a regular member (403).
     for path, data in [
         ("/events", EVENT), (event + "/sessions", CAMP),
         (event + "/emergency-contacts", {"kind": "team", "role": "Lead", "phone": "0100000000"}),
@@ -157,6 +169,7 @@ def test_contacts_private_validated_and_limited(client, event):
     assert client.post(path, headers=header, json={**contact, "phone": "bad"}).status_code == 422
     assert client.post(path, headers=header, json=contact).status_code == 201
     assert client.post(path, headers=header, json=contact).status_code == 409
+    # The first two hospitals are saved. The third is over the limit.
     for i, code in enumerate([201, 201, 409]):
         hospital = dict(kind="hospital", name=f"Test hospital {i}", phone=f"010000000{i}")
         assert client.post(path, headers=header, json=hospital).status_code == code
@@ -174,6 +187,7 @@ def test_camp_and_session_order_and_times(client, event):
     assert client.post(path, headers=header, json=outside).status_code == 409
     assert client.post(path, headers=header, json=CAMP).status_code == 201
     assert client.post(path, headers=header, json=CAMP).status_code == 409
+    # Add the earlier briefing last to check that the API sorts by time.
     talk = dict(session_title="Briefing", location="Trailhead", start_datetime=START.isoformat())
     assert client.post(path, headers=header, json=talk).status_code == 201
     assert [row["session_type"] for row in client.get(path).json()] == ["SESSION", "CAMPING"]

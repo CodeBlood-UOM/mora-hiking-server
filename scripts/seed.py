@@ -70,6 +70,7 @@ SAMPLE_GALLERY_ITEMS = [
 
 
 def seed_events(db) -> dict[str, int]:
+    # Use the active admin with the lowest ID to publish the sample trips.
     admin_id = db.scalar(
         select(User.user_id)
         .join(UserRole, UserRole.user_id == User.user_id)
@@ -85,6 +86,7 @@ def seed_events(db) -> dict[str, int]:
     event_ids = {}
 
     for event_data in SAMPLE_EVENTS:
+        # Skip a trip with the same title and start time so we keep any edited notes.
         event = db.scalar(
             select(Event).where(
                 Event.title == event_data["title"],
@@ -98,12 +100,14 @@ def seed_events(db) -> dict[str, int]:
                 event_status=PUBLISHED, approved_at=now, published_at=now,
             )
             db.add(event)
+            # Ask the database for the new event ID before we save the whole batch.
             db.flush()
 
             print(f"Added event: {event.title}")
         else:
             print(f"Skipped existing event: {event.title}")
 
+        # Other sample records can use a trip's title to find its ID.
         event_ids[event.title] = event.event_id
 
     return event_ids
@@ -149,6 +153,7 @@ def main():
 
     try:
         event_ids = seed_events(db)
+        # With --events-only we can load trips without changing the gallery.
         if not args.events_only:
             seed_gallery_items(db, event_ids)
 
