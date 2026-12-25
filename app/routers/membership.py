@@ -2,10 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.membership_auth import (
-    require_membership_user,
-    require_membership_admin,
-)
+from app.deps import get_current_user, require_admin
 from app.core.membership_constants import MembershipStatus
 from app.db.models import User
 
@@ -51,7 +48,7 @@ def list_membership_categories(
     response_model=MemberProfileResponse,
 )
 def read_my_profile(
-    current_user: User = Depends(require_membership_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     profile = get_member_profile(
@@ -74,7 +71,7 @@ def read_my_profile(
 )
 def edit_my_profile(
     data: MemberProfileUpdate,
-    current_user: User = Depends(require_membership_user),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     try:
@@ -105,7 +102,7 @@ def edit_my_profile(
 )
 def list_admin_members(
     status: MembershipStatus | None = None,
-    current_admin: User = Depends(require_membership_admin),
+    current_admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     return get_admin_members(
@@ -121,7 +118,7 @@ def list_admin_members(
 def review_membership(
     membership_id: int,
     data: AdminMembershipStatusUpdate,
-    current_admin: User = Depends(require_membership_admin),
+    current_admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     try:

@@ -1,31 +1,16 @@
-from app.db.models import MembershipHistory
-from app.schemas.membership import AdminMembershipStatusUpdate
-from app.services.membership import (
-    update_membership_status,
-    calculate_membership_activation_dates,
-)
-from app.services.membership_errors import (
-    MembershipNotFoundError,
-    InvalidMembershipTransitionError,
-    MembershipApprovalBlockedError,
-)
-from sqlalchemy import select, event
-from datetime import date, datetime, timezone
+﻿from datetime import date, datetime, timezone
 from decimal import Decimal
+from unittest.mock import patch
 
 import pytest
 
-from unittest.mock import patch
-
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import select, event
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.database import get_db
-from app.core.membership_auth import (
-    require_membership_user,
-    require_membership_admin,
-)
+from app.deps import get_current_user, require_admin
 from app.routers.membership import router
 
 from app.core.membership_constants import (
@@ -33,6 +18,7 @@ from app.core.membership_constants import (
     MembershipFeeStatus,
     MembershipPaymentStatus,
 )
+
 from app.db.models import (
     User,
     MemberProfile,
@@ -40,11 +26,23 @@ from app.db.models import (
     MembershipCategory,
     MembershipFee,
     MembershipPayment,
+    MembershipHistory,
 )
+
+from app.schemas.membership import AdminMembershipStatusUpdate
+
 from app.services.membership import (
     get_admin_members,
     get_membership_fees,
     get_membership_fees_bulk,
+    update_membership_status,
+    calculate_membership_activation_dates,
+)
+
+from app.services.membership_errors import (
+    MembershipNotFoundError,
+    InvalidMembershipTransitionError,
+    MembershipApprovalBlockedError,
 )
 
 
@@ -406,6 +404,7 @@ def test_admin_list_excludes_sensitive_fields(
     assert "emergency_contact_name" not in data
     assert "emergency_contact_phone" not in data
 
+
 def test_bulk_fee_retrieval(
     db, create_member, create_fee, create_payment
 ):
@@ -455,8 +454,10 @@ def test_bulk_fee_retrieval(
         == second_payment.payment_id
     )
 
+
 def test_bulk_fee_retrieval_with_empty_ids(db):
     assert get_membership_fees_bulk(db, []) == {}
+
 
 def test_admin_listing_uses_three_queries(
     db, create_member, create_fee, create_payment
@@ -502,6 +503,7 @@ def test_admin_listing_uses_three_queries(
     assert len(results) >= 5
     assert len(statements) == 3
 
+
 def test_rejects_pending_membership(db, create_member):
     admin, _ = create_member(1)
     _, membership = create_member(2)
@@ -528,6 +530,7 @@ def test_rejects_pending_membership(db, create_member):
         membership.membership_status
         == MembershipStatus.REJECTED
     )
+
 
 def test_rejection_creates_history(db, create_member):
     admin, _ = create_member(1)
@@ -556,6 +559,7 @@ def test_rejection_creates_history(db, create_member):
     assert history.new_status == MembershipStatus.REJECTED
     assert history.changed_by == admin.user_id
     assert history.change_reason == "Invalid application details"
+
 
 @pytest.mark.parametrize(
     "status",
@@ -586,6 +590,7 @@ def test_prevents_invalid_status_transitions(
 
     assert membership.membership_status == status
 
+
 def test_status_update_membership_not_found(
     db, create_member
 ):
@@ -599,6 +604,7 @@ def test_status_update_membership_not_found(
         update_membership_status(
             db, -1, admin.user_id, data
         )
+
 
 def test_approval_blocked_until_requirements_configured(
     db, create_member
@@ -635,6 +641,7 @@ def test_approval_blocked_until_requirements_configured(
 
     assert history == []
 
+
 def test_annual_membership_activation_dates(category):
     start_date, end_date = (
         calculate_membership_activation_dates(category)
@@ -652,6 +659,7 @@ def test_annual_membership_activation_dates(category):
         ),
     )
 
+
 def test_lifetime_membership_activation_dates(category):
     category.duration_months = None
 
@@ -661,6 +669,7 @@ def test_lifetime_membership_activation_dates(category):
 
     assert start_date is not None
     assert end_date is None
+
 
 @pytest.fixture
 def admin_user(db):
@@ -715,7 +724,7 @@ def member_client(test_app, create_member):
     user, _ = create_member(100)
 
     test_app.dependency_overrides[
-        require_membership_user
+        get_current_user
     ] = lambda: user
 
     with TestClient(test_app) as test_client:
@@ -724,18 +733,19 @@ def member_client(test_app, create_member):
 
 @pytest.fixture
 def admin_client(test_app, admin_user):
-    """Client with a test-only administrator identity."""
+    """Authenticated administrator for membership endpoint tests."""
 
     test_app.dependency_overrides[
-        require_membership_user
+        get_current_user
     ] = lambda: admin_user
 
     test_app.dependency_overrides[
-        require_membership_admin
+        require_admin
     ] = lambda: admin_user
 
     with TestClient(test_app) as test_client:
         yield test_client
+
 
 def test_admin_list_requires_authentication(client):
     response = client.get("/api/v1/admin/members")
@@ -776,6 +786,7 @@ def test_membership_review_rejects_ordinary_member(
         membership.membership_status
         == MembershipStatus.PENDING
     )
+
 
 def test_admin_endpoint_returns_membership_records(
     admin_client, create_member
@@ -932,6 +943,7 @@ def test_admin_endpoint_excludes_sensitive_fields(
     assert "emergency_contact_name" not in result
     assert "emergency_contact_phone" not in result
 
+
 def test_admin_endpoint_rejects_pending_membership(
     db, admin_client, admin_user, create_member
 ):
@@ -979,6 +991,7 @@ def test_admin_endpoint_rejects_pending_membership(
     assert history.new_status == MembershipStatus.REJECTED
     assert history.changed_by == admin_id
     assert history.change_reason == "Application details incomplete"
+
 
 def test_admin_review_returns_404_for_missing_membership(
     admin_client
@@ -1037,6 +1050,7 @@ def test_admin_review_rejects_invalid_transitions(
 
     assert history == []
 
+
 def test_admin_endpoint_prevents_duplicate_review(
     db, admin_client, create_member
 ):
@@ -1074,6 +1088,7 @@ def test_admin_endpoint_prevents_duplicate_review(
     ).all()
 
     assert len(history) == 1
+
 
 def test_admin_endpoint_blocks_unconfigured_approval(
     db, admin_client, create_member
@@ -1114,6 +1129,7 @@ def test_admin_endpoint_blocks_unconfigured_approval(
 
     assert history == []
 
+
 @pytest.mark.parametrize(
     "payload",
     [
@@ -1153,6 +1169,7 @@ def test_admin_review_rejects_invalid_payload(
         == MembershipStatus.PENDING
     )
 
+
 def test_admin_review_commits_successful_update(
     db, admin_client, create_member
 ):
@@ -1170,6 +1187,7 @@ def test_admin_review_commits_successful_update(
         assert response.status_code == 200
         commit_mock.assert_called_once()
 
+
 def test_admin_review_rolls_back_status_and_history(
     db, test_app, admin_user, create_member
 ):
@@ -1181,11 +1199,11 @@ def test_admin_review_rolls_back_status_and_history(
     db.commit()
 
     test_app.dependency_overrides[
-        require_membership_user
+        get_current_user
     ] = lambda: admin_user
 
     test_app.dependency_overrides[
-        require_membership_admin
+        require_admin
     ] = lambda: admin_user
 
     with TestClient(

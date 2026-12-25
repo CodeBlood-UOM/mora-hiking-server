@@ -1,4 +1,4 @@
-from datetime import date, datetime, timezone
+﻿from datetime import date, datetime, timezone
 from decimal import Decimal
 
 import pytest
@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.core.database import get_db
-from app.core.membership_auth import require_membership_user
+from app.deps import get_current_user
 from app.routers.membership import router
 
 from app.core.membership_constants import MembershipStatus
@@ -431,7 +431,7 @@ def authenticated_client(test_app, member):
     """Client with a test-only authenticated identity."""
 
     test_app.dependency_overrides[
-        require_membership_user
+        get_current_user
     ] = lambda: member
 
     with TestClient(test_app) as test_client:
@@ -503,7 +503,7 @@ def test_get_profile_returns_404_when_missing(
     db.flush()
 
     test_app.dependency_overrides[
-        require_membership_user
+        get_current_user
     ] = lambda: user
 
     response = client.get("/api/v1/members/me")
@@ -624,7 +624,7 @@ def test_put_profile_returns_404_when_missing(
     db.flush()
 
     test_app.dependency_overrides[
-        require_membership_user
+        get_current_user
     ] = lambda: user
 
     response = client.put(
@@ -708,7 +708,7 @@ def test_put_profile_rolls_back_when_commit_fails(
     db.commit()
 
     test_app.dependency_overrides[
-        require_membership_user
+        get_current_user
     ] = lambda: member
 
     with TestClient(
