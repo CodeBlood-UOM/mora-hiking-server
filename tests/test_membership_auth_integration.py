@@ -12,7 +12,11 @@ from sqlalchemy import select
 from app.core.auth_constants import AccountStatus, RoleName
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.membership_constants import MembershipStatus
+from app.core.membership_constants import (
+    MembershipStatus,
+    MembershipFeeStatus,
+    MembershipPaymentStatus,
+)
 from app.core.security import ALGORITHM, create_access_token
 
 from app.db.models import (
@@ -21,11 +25,14 @@ from app.db.models import (
     UserRole,
     MemberProfile,
     Membership,
+    MembershipFee,
+    MembershipPayment,
     MembershipCategory,
     MembershipHistory,
 )
 
 from app.routers.membership import router
+from app.db.models.membership import Notification
 
 
 # ============================================================
@@ -872,3 +879,286 @@ def test_member_cannot_override_profile_owner(
         db.get(User, second_user_id).full_name
         == second_original_name
     )
+
+def create_verified_membership_payment(
+    db,
+    membership_id: int,
+    verified_by: int,
+):
+    """Create controlled payment records for JWT integration tests."""
+
+    fee = MembershipFee(
+        membership_id=membership_id,
+        amount_due=Decimal("1500.00"),
+        fee_status=MembershipFeeStatus.PAID,
+    )
+
+    db.add(fee)
+    db.flush()
+
+    payment = MembershipPayment(
+        fee_id=fee.fee_id,
+        amount_paid=Decimal("1500.00"),
+        payment_method="TEST",
+        payment_status=MembershipPaymentStatus.VERIFIED,
+        paid_at=datetime.now(timezone.utc),
+        verified_at=datetime.now(timezone.utc),
+        verified_by=verified_by,
+    )
+
+    db.add(payment)
+    db.flush()
+
+    return fee, payment
+
+def test_admin_can_activate_paid_membership_using_real_jwt(
+    client,
+    create_user,
+    db,
+):
+    admin, _ = create_user(
+        role=RoleName.ADMIN,
+        with_profile=False,
+    )
+
+    _, membership = create_user()
+
+    membership_id = membership.membership_id
+    admin_id = admin.user_id
+
+    fee, payment = create_verified_membership_payment(
+        db,
+        membership_id,
+        admin_id,
+    )
+
+    fee_id = fee.fee_id
+    payment_id = payment.payment_id
+
+    headers = auth_headers(admin)
+
+    db.commit()
+
+    response = client.patch(
+        f"/api/v1/admin/members/{membership_id}/status",
+        headers=headers,
+        json={
+            "membership_status": "ACTIVE",
+            "change_reason": "Real JWT approval test",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+
+    result = response.json()
+
+    assert result["membership_id"] == membership_id
+    assert result["membership_status"] == "ACTIVE"
+    assert result["start_date"] is not None
+
+    db.expire_all()
+
+    saved_membership = db.get(
+        Membership,
+        membership_id,
+    )
+
+    assert (
+        saved_membership.membership_status
+        == MembershipStatus.ACTIVE
+    )
+
+    assert saved_membership.start_date is not None
+
+    history = db.scalars(
+        select(MembershipHistory).where(
+            MembershipHistory.membership_id
+            == membership_id
+        )
+    ).one()
+
+    assert history.previous_status == MembershipStatus.PENDING
+    assert history.new_status == MembershipStatus.ACTIVE
+    assert history.changed_by == admin_id
+    assert history.change_reason == "Real JWT approval test"
+
+    saved_fee = db.get(
+        MembershipFee,
+        fee_id,
+    )
+
+    saved_payment = db.get(
+        MembershipPayment,
+        payment_id,
+    )
+
+    assert saved_fee.fee_status == MembershipFeeStatus.PAID
+
+    assert (
+        saved_payment.payment_status
+        == MembershipPaymentStatus.VERIFIED
+    )
+
+    assert saved_payment.verified_by == admin_id
+
+    notifications = db.scalars(
+        select(Notification).where(
+            Notification.membership_id == membership_id
+        )
+    ).all()
+
+    assert len(notifications) == 1
+
+    notification = notifications[0]
+
+    assert notification.user_id == saved_membership.user_id
+
+    assert (
+        notification.notification_type
+        == "MEMBERSHIP_APPROVED"
+    )
+
+    assert notification.delivery_status == "PENDING"
+    assert notification.sent_at is None
+    assert notification.read_at is None
+
+@pytest.mark.parametrize(
+    "role",
+    [
+        RoleName.MEMBER,
+        RoleName.SUBADMIN,
+    ],
+)
+def test_non_admin_cannot_activate_paid_membership(
+    client,
+    create_user,
+    db,
+    role,
+):
+    admin, _ = create_user(
+        role=RoleName.ADMIN,
+        with_profile=False,
+    )
+
+    requester, _ = create_user(
+        role=role,
+        with_profile=False,
+    )
+
+    _, membership = create_user()
+
+    membership_id = membership.membership_id
+
+    create_verified_membership_payment(
+        db,
+        membership_id,
+        admin.user_id,
+    )
+
+    headers = auth_headers(requester)
+
+    db.commit()
+
+    response = client.patch(
+        f"/api/v1/admin/members/{membership_id}/status",
+        headers=headers,
+        json={
+            "membership_status": "ACTIVE",
+            "change_reason": "Unauthorized activation attempt",
+        },
+    )
+
+    assert response.status_code == 403, response.text
+
+    db.expire_all()
+
+    saved_membership = db.get(
+        Membership,
+        membership_id,
+    )
+
+    assert (
+        saved_membership.membership_status
+        == MembershipStatus.PENDING
+    )
+
+    assert saved_membership.start_date is None
+    assert saved_membership.end_date is None
+
+    history = db.scalars(
+        select(MembershipHistory).where(
+            MembershipHistory.membership_id
+            == membership_id
+        )
+    ).all()
+
+    assert history == []
+
+    notifications = db.scalars(
+        select(Notification).where(
+            Notification.membership_id == membership_id
+        )
+    ).all()
+
+    assert notifications == []
+
+def test_unauthenticated_request_cannot_activate_paid_membership(
+    client,
+    create_user,
+    db,
+):
+    admin, _ = create_user(
+        role=RoleName.ADMIN,
+        with_profile=False,
+    )
+
+    _, membership = create_user()
+
+    membership_id = membership.membership_id
+
+    create_verified_membership_payment(
+        db,
+        membership_id,
+        admin.user_id,
+    )
+
+    db.commit()
+
+    response = client.patch(
+        f"/api/v1/admin/members/{membership_id}/status",
+        json={"membership_status": "ACTIVE"},
+    )
+
+    assert response.status_code == 401, response.text
+
+    db.expire_all()
+
+    saved_membership = db.get(
+        Membership,
+        membership_id,
+    )
+
+    assert (
+        saved_membership.membership_status
+        == MembershipStatus.PENDING
+    )
+
+    assert saved_membership.start_date is None
+    assert saved_membership.end_date is None
+
+    history = db.scalars(
+        select(MembershipHistory).where(
+            MembershipHistory.membership_id
+            == membership_id
+        )
+    ).all()
+
+    assert history == []
+
+    notifications = db.scalars(
+        select(Notification).where(
+            Notification.membership_id == membership_id
+        )
+    ).all()
+
+    assert notifications == []

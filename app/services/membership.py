@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session, raiseload
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
+from app.core.auth_constants import BLOCKED_ACCOUNT_STATUSES
 from app.core.membership_constants import MembershipStatus
 from app.db.models import (
     User,
@@ -34,6 +35,9 @@ from app.services.membership_errors import (
     MembershipNotFoundError,
     InvalidMembershipTransitionError,
     MembershipApprovalBlockedError,
+)
+from app.services.membership_notifications import (
+    create_membership_decision_notification,
 )
 
 
@@ -334,30 +338,74 @@ def update_membership_status(
     admin_user_id: int,
     data: AdminMembershipStatusUpdate,
 ) -> MembershipResponse:
-    """Review a pending membership and record its status change."""
+    """
+    Review a pending membership and record its status change.
 
-    statement = (
-        select(Membership, MembershipCategory)
-        .join(
-            MembershipCategory,
-            Membership.category_id
-            == MembershipCategory.category_id,
-        )
+    Approval requires an eligible applicant and sufficient
+    verified payments.
+
+    Rejection preserves existing fee and payment records.
+
+    The membership decision, audit history and notification
+    are persisted within the same transaction.
+
+    The calling endpoint owns the transaction.
+    """
+
+    # --------------------------------------------------------
+    # 1. Identify the membership owner
+    # --------------------------------------------------------
+
+    user_id = db.scalar(
+        select(Membership.user_id)
         .where(
             Membership.membership_id == membership_id
         )
-        .with_for_update(of=Membership)
-        .execution_options(populate_existing=True)
     )
 
-    result = db.execute(statement).one_or_none()
-
-    if result is None:
+    if user_id is None:
         raise MembershipNotFoundError(
             "Membership not found"
         )
 
-    membership, category = result
+    # --------------------------------------------------------
+    # 2. Lock the applicant account
+    # --------------------------------------------------------
+
+    user = db.scalar(
+        select(User)
+        .where(User.user_id == user_id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+
+    if user is None:
+        raise MembershipNotFoundError(
+            "Membership applicant not found"
+        )
+
+    # --------------------------------------------------------
+    # 3. Retrieve and lock the membership
+    # --------------------------------------------------------
+
+    membership = db.scalar(
+        select(Membership)
+        .where(
+            Membership.membership_id == membership_id,
+            Membership.user_id == user_id,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+    if membership is None:
+        raise MembershipNotFoundError(
+            "Membership not found"
+        )
+
+    # --------------------------------------------------------
+    # 4. Validate the requested status transition
+    # --------------------------------------------------------
 
     previous_status = membership.membership_status
     new_status = data.membership_status
@@ -367,21 +415,65 @@ def update_membership_status(
             "Only pending memberships can be reviewed"
         )
 
-    if new_status == MembershipStatus.ACTIVE:
+    # --------------------------------------------------------
+    # 5. Retrieve and lock the membership category
+    # --------------------------------------------------------
+
+    category = db.scalar(
+        select(MembershipCategory)
+        .where(
+            MembershipCategory.category_id
+            == membership.category_id
+        )
+        .with_for_update(read=True)
+        .execution_options(populate_existing=True)
+    )
+
+    if category is None:
         raise MembershipApprovalBlockedError(
-            "Membership approval requirements "
-            "have not been configured"
+            "Membership category not found"
         )
 
-    if new_status == MembershipStatus.REJECTED:
+    # --------------------------------------------------------
+    # 6. Apply approval or rejection
+    # --------------------------------------------------------
+
+    if new_status == MembershipStatus.ACTIVE:
+
+        if user.account_status in BLOCKED_ACCOUNT_STATUSES:
+            raise MembershipApprovalBlockedError(
+                "Membership approval is not allowed "
+                "for this account"
+            )
+
+        start_date, end_date = prepare_membership_activation(
+            db,
+            membership,
+            category,
+        )
+
+        membership.start_date = start_date
+        membership.end_date = end_date
+
+    elif new_status == MembershipStatus.REJECTED:
+
         membership.start_date = None
         membership.end_date = None
+
     else:
         raise InvalidMembershipTransitionError(
             "Unsupported membership status transition"
         )
 
+    # --------------------------------------------------------
+    # 7. Update membership status
+    # --------------------------------------------------------
+
     membership.membership_status = new_status
+
+    # --------------------------------------------------------
+    # 8. Record the administrative decision
+    # --------------------------------------------------------
 
     history = MembershipHistory(
         membership_id=membership.membership_id,
@@ -392,7 +484,23 @@ def update_membership_status(
     )
 
     db.add(history)
+
+    # --------------------------------------------------------
+    # 9. Queue the membership decision notification
+    # --------------------------------------------------------
+
+    create_membership_decision_notification(
+        db,
+        user_id=user_id,
+        membership_id=membership.membership_id,
+        membership_status=new_status,
+    )
+
     db.flush()
+
+    # --------------------------------------------------------
+    # 10. Return the updated membership
+    # --------------------------------------------------------
 
     return MembershipResponse(
         membership_id=membership.membership_id,
@@ -404,7 +512,6 @@ def update_membership_status(
             category
         ),
     )
-
 def calculate_membership_activation_dates(
     category: MembershipCategory,
 ) -> tuple[date, date | None]:
@@ -426,7 +533,12 @@ def prepare_membership_activation(
     membership: Membership,
     category: MembershipCategory,
 ) -> tuple[date, date | None]:
-    """Validate provisional activation requirements and calculate dates."""
+    """
+    Validate membership activation requirements and calculate dates.
+
+    This function does not change membership status or dates.
+    The calling review service applies the validated result.
+    """
 
     if membership.membership_status != MembershipStatus.PENDING:
         raise InvalidMembershipTransitionError(

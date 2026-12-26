@@ -18,7 +18,15 @@ def ensure_membership_payment_eligible(
     db: Session,
     membership_id: int,
 ) -> None:
-    """Validate provisional payment requirements for approval."""
+    """
+    Validate payment requirements for membership approval.
+
+    Lock fee and qualifying payment records until the calling
+    transaction completes.
+
+    This function does not modify payment records, commit,
+    or roll back the transaction.
+    """
 
     fee_statement = (
         select(MembershipFee)
@@ -26,6 +34,7 @@ def ensure_membership_payment_eligible(
             MembershipFee.membership_id == membership_id
         )
         .order_by(MembershipFee.fee_id)
+        .with_for_update()
         .execution_options(populate_existing=True)
     )
 
@@ -65,6 +74,7 @@ def ensure_membership_payment_eligible(
             MembershipPayment.verified_at.is_not(None),
         )
         .order_by(MembershipPayment.payment_id)
+        .with_for_update()
         .execution_options(populate_existing=True)
     )
 
