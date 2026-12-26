@@ -4,7 +4,9 @@ from datetime import datetime, timezone
 from sqlalchemy import func, select
 
 from app.core.database import SessionLocal
-from app.db.models import Event, Role, User, UserRole
+from app.db.models import Event, MediaItem, Role, User, UserRole
+from app.schemas.media import PhotoCreate
+from app.services.media import add_photo
 from app.services.events import ACTIVE, ADMIN, PUBLISHED
 
 SAMPLE_EVENTS = [
@@ -69,7 +71,7 @@ SAMPLE_GALLERY_ITEMS = [
 ]
 
 
-def seed_events(db) -> dict[str, int]:
+def get_admin_id(db) -> int:
     admin_id = db.scalar(
         select(User.user_id)
         .join(UserRole, UserRole.user_id == User.user_id)
@@ -79,7 +81,12 @@ def seed_events(db) -> dict[str, int]:
         .limit(1)
     )
     if admin_id is None:
-        raise RuntimeError("Event seeding requires an existing active admin in users and user_roles.")
+        raise RuntimeError("Seeding requires an existing active admin in users and user_roles.")
+    return admin_id
+
+
+def seed_events(db) -> dict[str, int]:
+    admin_id = get_admin_id(db)
 
     now = datetime.now(timezone.utc)
     event_ids = {}
@@ -110,35 +117,17 @@ def seed_events(db) -> dict[str, int]:
 
 
 def seed_gallery_items(db, event_ids):
-    from app.models import GalleryItem
-
-    for item_data in SAMPLE_GALLERY_ITEMS:
-        existing_item = db.scalar(
-            select(GalleryItem).where(
-                GalleryItem.title == item_data["title"]
-            )
-        )
-
-        if existing_item is not None:
-            print(f"Skipped existing gallery item: {item_data['title']}")
+    admin_id = get_admin_id(db)
+    for sample in SAMPLE_GALLERY_ITEMS:
+        event_id = event_ids.get(sample["event_title"])
+        if sample["event_title"] and event_id is None:
             continue
-
-        event_title = item_data["event_title"]
-
-        event_id = event_ids.get(event_title) if event_title else None
-
-        if event_title and event_id is None:
-            print(f"Skipped gallery item: {item_data['title']} (event not found)")
-            continue
-
-        gallery_item = GalleryItem(
-            title=item_data["title"],
-            image_url=item_data["image_url"],
-            event_id=event_id,
-        )
-
-        db.add(gallery_item)
-        print(f"Added gallery item: {gallery_item.title}")
+        data = PhotoCreate(title=sample["title"], image_url=sample["image_url"])
+        existing = db.scalar(select(MediaItem.media_id).where(
+            MediaItem.object_key == str(data.image_url), MediaItem.event_id == event_id,
+        ))
+        if existing is None:
+            add_photo(db, data, admin_id, event_id)
 
 
 def main():
