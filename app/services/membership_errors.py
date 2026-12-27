@@ -40,3 +40,11 @@ class OpenMembershipAlreadyExistsError(MembershipRegistrationError):
 
 class MembershipRegistrationBlockedError(MembershipRegistrationError):
     """Raised when membership registration requirements are not satisfied."""
+
+class MembershipRegistrationAccountBlockedError(
+    MembershipRegistrationBlockedError
+):
+    """Raised when an account cannot register for membership."""
+
+class DuplicateUniversityIdError(MembershipRegistrationError):
+    """Raised when a university ID belongs to another member."""
