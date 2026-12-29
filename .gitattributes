@@ -1,0 +1,2 @@
+# Keep shell scripts using Unix LF line endings so Linux Docker containers run them cleanly.
+*.sh text eol=lf
