@@ -4,7 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.core.config import settings
-from app.routers import achievements, auth, club_statistics, events, health, media
+from app.routers import achievements, auth, club_statistics, events, health, media, membership
 from app.services.events import Conflict, NotFound
 
 app = FastAPI(title="Mora Hiking Club API")
