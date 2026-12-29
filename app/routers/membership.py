@@ -13,6 +13,8 @@ from app.schemas.membership import (
     AdminMemberResponse,
     AdminMembershipStatusUpdate,
     MembershipResponse,
+    MembershipApplicationCreate,
+    MembershipApplicationResponse,
 )
 
 from app.services.membership import (
@@ -27,6 +29,18 @@ from app.services.membership_errors import (
     MembershipNotFoundError,
     InvalidMembershipTransitionError,
     MembershipApprovalBlockedError,
+)
+
+from app.services.membership_application import (
+    submit_membership_application,
+)
+
+from app.services.membership_errors import (
+    DuplicateUniversityIdError,
+    MembershipRegistrationError,
+    MembershipCategoryNotFoundError,
+    RegistrationUserNotFoundError,
+    MembershipRegistrationAccountBlockedError,
 )
 
 
@@ -151,6 +165,74 @@ def review_membership(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),
         ) from exc
+
+    except Exception:
+        db.rollback()
+        raise
+
+@router.post(
+    "/membership/applications",
+    response_model=MembershipApplicationResponse,
+    status_code=201,
+)
+def create_membership_application(
+    data: MembershipApplicationCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> MembershipApplicationResponse:
+    """Submit an initial membership application."""
+
+    try:
+        result = submit_membership_application(
+            db,
+            user_id=current_user.user_id,
+            data=data,
+        )
+
+        db.commit()
+
+        return result
+
+    except RegistrationUserNotFoundError as error:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication is no longer valid",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from error
+
+    except MembershipCategoryNotFoundError as error:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=404,
+            detail=str(error),
+        ) from error
+
+    except DuplicateUniversityIdError as error:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=409,
+            detail=str(error),
+        ) from error
+
+    except MembershipRegistrationAccountBlockedError as error:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=403,
+            detail=str(error),
+        ) from error
+
+    except MembershipRegistrationError as error:
+        db.rollback()
+
+        raise HTTPException(
+            status_code=409,
+            detail=str(error),
+        ) from error
 
     except Exception:
         db.rollback()

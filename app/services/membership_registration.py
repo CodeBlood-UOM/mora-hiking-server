@@ -25,6 +25,7 @@ from app.services.membership_errors import (
     MemberProfileAlreadyExistsError,
     OpenMembershipAlreadyExistsError,
     MembershipRegistrationBlockedError,
+    MembershipRegistrationAccountBlockedError,
 )
 
 
@@ -61,7 +62,7 @@ def get_registration_user(
         )
 
     if user.account_status in BLOCKED_ACCOUNT_STATUSES:
-        raise MembershipRegistrationBlockedError(
+        raise MembershipRegistrationAccountBlockedError(
             "Membership registration is not allowed "
             "for this account"
         )
