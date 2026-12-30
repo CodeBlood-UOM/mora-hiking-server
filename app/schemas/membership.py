@@ -69,6 +69,18 @@ class MemberProfileUpdate(BaseModel):
         return value
 
 
+class MembershipApplicationCreate(MemberProfileUpdate):
+    """Validated data for an initial membership application."""
+
+    category_id: int = Field(gt=0, strict=True)
+
+    university_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=40,
+    )
+
+
 class MembershipCategoryResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -112,6 +124,14 @@ class MembershipFeeResponse(BaseModel):
     payments: list[MembershipPaymentResponse] = Field(
         default_factory=list
     )
+
+
+class MembershipApplicationResponse(BaseModel):
+    """Membership and fee created by a successful application."""
+
+    membership: MembershipResponse
+    fee: MembershipFeeResponse
+
 
 class MemberProfileResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)

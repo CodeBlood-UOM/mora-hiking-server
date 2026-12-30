@@ -1,0 +1,46 @@
+# Local development with Docker Compose
+#   Database only (run uvicorn locally):  docker compose up -d
+#   Database + FastAPI in Docker:         docker compose --profile app up -d --build
+#   Create admin account in Docker:       docker compose --profile app exec backend python -m scripts.create_admin
+#   Seed sample events in Docker:         docker compose --profile app exec backend python -m scripts.seed --events-only
+#   Stop containers (keep DB data):       docker compose down
+#   Stop and delete local DB data:        docker compose down -v
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: mora-hiking-postgres
+    environment:
+      POSTGRES_DB: ${DB_NAME:-mora_hiking}
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+    ports:
+      # Defaults to 5436 on the host so it will not clash with a local PostgreSQL install.
+      - "${DB_PORT:-5436}:5432"
+    volumes:
+      - mora_hiking_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-mora_hiking}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    profiles: ["app"]
+    build: .
+    container_name: mora-hiking-server
+    env_file:
+      - .env
+    environment:
+      # Inside the Docker network, reach PostgreSQL via the service name "postgres:5432".
+      DATABASE_URL: postgresql+psycopg2://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@postgres:5432/${DB_NAME:-mora_hiking}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  mora_hiking_pgdata:
