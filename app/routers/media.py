@@ -7,6 +7,7 @@ from app.core.database import get_db
 from app.db.models import User
 from app.deps import require_admin
 from app.schemas.media import AnnouncementCreate, AnnouncementOut, PhotoCreate, PhotoOut
+from app.routers import albums
 from app.services import media
 
 router = APIRouter(tags=["media"])
@@ -32,3 +33,6 @@ def announcements(db: Database):
 @router.post("/announcements", response_model=AnnouncementOut, status_code=201)
 def publish_announcement(data: AnnouncementCreate, db: Database, admin: Admin):
     return media.publish(db, data, admin.user_id)
+
+
+router.include_router(albums.router)
