@@ -8,6 +8,7 @@ from app.db.models import Event, MediaItem, Role, User, UserRole
 from app.schemas.media import PhotoCreate
 from app.services.media import add_photo
 from app.services.events import ACTIVE, ADMIN, PUBLISHED
+from scripts.past_events import seed_past_events
 
 SAMPLE_EVENTS = [
     {
@@ -136,15 +137,20 @@ def seed_gallery_items(db, event_ids):
 
 def main():
     parser = argparse.ArgumentParser(description="Load club sample data.")
-    parser.add_argument("--events-only", action="store_true", help="Seed only the events table.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--events-only", action="store_true", help="Seed only the events table.")
+    mode.add_argument("--past-events-only", action="store_true",
+                      help="Load three completed sample trips and their itineraries for local review.")
     args = parser.parse_args()
     db = SessionLocal()
 
     try:
-        event_ids = seed_events(db)
-        # With --events-only we can load trips without changing the gallery.
-        if not args.events_only:
-            seed_gallery_items(db, event_ids)
+        if args.past_events_only:
+            seed_past_events(db)
+        else:
+            event_ids = seed_events(db)
+            if not args.events_only:
+                seed_gallery_items(db, event_ids)
 
         db.commit()
 

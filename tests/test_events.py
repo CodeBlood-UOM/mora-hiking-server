@@ -20,6 +20,7 @@ with patch.dict(os.environ, DATABASE_URL="sqlite://", SECRET_KEY=secrets.token_h
     from app.main import app
     from app.services.events import ACTIVE, ADMIN, PUBLISHED, REGISTERED
     from scripts.seed import SAMPLE_EVENTS, seed_events
+    from scripts.past_events import AUTHOR_EMAIL, PAST_EVENTS, seed_past_events
 
 # Keep the test trip in the future, even when someone runs these tests next year.
 START = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(days=14)
@@ -99,6 +100,44 @@ def test_seed_publishes_events_once_and_preserves_edits(client):
     assert all(row["event_status"] == PUBLISHED for row in rows)
     assert {row["title"]: row["id"] for row in rows} == ids
     assert rows[0]["description"] == "Updated trail notes"
+
+
+def test_past_samples_are_public_closed_and_repeatable(client):
+    client.accounts[0].account_status = "SUSPENDED"
+    seed_past_events(client.db)
+    client.db.flush()
+    author = client.db.query(User).filter_by(email=AUTHOR_EMAIL).one()
+    assert author.account_status == "INACTIVE" and not author.roles
+    rows = client.get("/events").json()
+    assert len(rows) == len(PAST_EVENTS) == 3
+    assert {row["location"] for row in rows} == {item["location"] for item in PAST_EVENTS}
+    first = client.db.get(Event, rows[0]["id"])
+    first.title = "Edited sample"
+    client.db.flush()
+    seed_past_events(client.db)
+    client.db.flush()
+    updated = client.get("/events").json()
+    assert [row["id"] for row in updated] == [row["id"] for row in rows]
+    assert updated[0]["title"] == "Edited sample"
+    for row in updated:
+        path = f"/events/{row['id']}"
+        assert row["event_status"] == "COMPLETED"
+        assert row["event_date"] < row["end_datetime"]
+        assert client.get(path).json() == row
+        sessions = client.get(path + "/sessions").json()
+        assert len(sessions) == 2
+        assert sessions[0]["start_datetime"] == row["event_date"]
+        assert sessions[-1]["end_datetime"] == row["end_datetime"]
+        assert client.post(path + "/apply", headers=auth(client, 1)).status_code == 409
+
+
+def test_past_samples_never_take_over_an_existing_account(client):
+    client.accounts[1].email = AUTHOR_EMAIL
+    client.db.flush()
+    with pytest.raises(RuntimeError, match="already in use"):
+        seed_past_events(client.db)
+    assert client.db.query(Event).count() == 0
+    assert client.accounts[1].account_status == ACTIVE
 
 
 def test_seed_requires_active_admin(client):

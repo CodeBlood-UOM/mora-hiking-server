@@ -91,6 +91,14 @@ python -m scripts.create_admin
 python -m scripts.seed --events-only
 ```
 
+For a local review of **Past Events**, use the following command on a migrated development database. It works without an admin.
+
+```powershell
+python -m scripts.seed --past-events-only
+```
+
+This adds three fictional completed outings, two itinerary entries per outing and one inactive author with no roles. They count toward the local completed event total. Reruns skip the same author's trips at the same start times. The command leaves upcoming events and gallery records alone. Use the matching web client at [Past Events](http://localhost:3000/events?tab=past) to see the destination photos.
+
 ### 7. Run the API
 
 ```powershell
