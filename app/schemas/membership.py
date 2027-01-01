@@ -69,6 +69,18 @@ class MemberProfileUpdate(BaseModel):
         return value
 
 
+class MembershipApplicationCreate(MemberProfileUpdate):
+    """Validated data for an initial membership application."""
+
+    category_id: int = Field(gt=0, strict=True)
+
+    university_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=40,
+    )
+
+
 class MembershipCategoryResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -112,6 +124,14 @@ class MembershipFeeResponse(BaseModel):
     payments: list[MembershipPaymentResponse] = Field(
         default_factory=list
     )
+
+
+class MembershipApplicationResponse(BaseModel):
+    """Membership and fee created by a successful application."""
+
+    membership: MembershipResponse
+    fee: MembershipFeeResponse
+
 
 class MemberProfileResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -171,3 +191,40 @@ class AdminPaymentStatusUpdate(BaseModel):
         MembershipPaymentStatus.VERIFIED,
         MembershipPaymentStatus.REJECTED,
     ]
+
+class MembershipActivitySummary(BaseModel):
+    """Summary of the member's current or latest membership."""
+
+    membership_id: int
+    membership_status: MembershipStatus
+    category_name: str
+
+
+class MembershipActivityEvent(BaseModel):
+    """A single recorded event in the membership journey."""
+
+    event_id: str
+
+    event_type: Literal[
+        "ACCOUNT_CREATED",
+        "APPLICATION_SUBMITTED",
+        "FEE_CREATED",
+        "PAYMENT_RECORDED",
+        "PAYMENT_VERIFIED",
+        "STATUS_CHANGED",
+    ]
+
+    title: str
+    description: str
+    occurred_at: datetime
+    membership_id: int | None = None
+
+
+class MembershipActivityResponse(BaseModel):
+    """Membership summary and chronological activity records."""
+
+    membership: MembershipActivitySummary | None = None
+
+    events: list[MembershipActivityEvent] = Field(
+        default_factory=list
+    )

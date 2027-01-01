@@ -1,9 +1,10 @@
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.core.config import settings
-from app.routers import auth, events, health
+from app.routers import achievements, auth, club_statistics, events, health, media, membership
 from app.services.events import Conflict, NotFound
 
 app = FastAPI(title="Mora Hiking Club API")
@@ -26,7 +27,12 @@ app.add_middleware(
 )
 
 API_PREFIX = "/api/v1"
+
 app.include_router(health.router, prefix=API_PREFIX)
 app.include_router(auth.router, prefix=f"{API_PREFIX}/auth")
 # The events router also handles /applications/me, so both paths start with /api/v1.
 app.include_router(events.router, prefix=API_PREFIX)
+app.include_router(achievements.router, prefix=API_PREFIX)
+app.include_router(membership.router, prefix=API_PREFIX)
+app.include_router(media.router, prefix=API_PREFIX)
+app.include_router(club_statistics.router, prefix=API_PREFIX)
