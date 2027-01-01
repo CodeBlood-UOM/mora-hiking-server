@@ -228,6 +228,7 @@ class ParticipationConfirmationRequest(ClubBase):
 class EventSession(ClubBase):
     __tablename__ = "event_sessions"
     __table_args__ = (
+        # Camps and regular sessions share one table so we can list them in time order.
         CheckConstraint("session_type IN ('SESSION', 'CAMPING')", name="session_type_valid"),
         CheckConstraint(
             "end_datetime IS NULL OR end_datetime >= start_datetime",
