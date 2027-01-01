@@ -15,6 +15,7 @@ from app.schemas.membership import (
     MembershipResponse,
     MembershipApplicationCreate,
     MembershipApplicationResponse,
+    MembershipActivityResponse,
 )
 
 from app.services.membership import (
@@ -33,6 +34,10 @@ from app.services.membership_errors import (
 
 from app.services.membership_application import (
     submit_membership_application,
+)
+
+from app.services.membership_activity import (
+    get_membership_activity,
 )
 
 from app.services.membership_errors import (
@@ -77,6 +82,22 @@ def read_my_profile(
         )
 
     return profile
+
+
+@router.get(
+    "/members/me/activity",
+    response_model=MembershipActivityResponse,
+)
+def read_my_membership_activity(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MembershipActivityResponse:
+    """Return the authenticated member's activity timeline."""
+
+    return get_membership_activity(
+        db,
+        current_user,
+    )
 
 
 @router.put(
