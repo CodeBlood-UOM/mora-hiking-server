@@ -1,29 +1,31 @@
 # Mora Hiking Server
 
-Backend API for the **Mora Hiking Club** system, the club website for the University of Moratuwa hiking community. It handles accounts, membership, hiking events, the photo gallery, announcements and the achievements leaderboard.
+Backend REST API for the **Mora Hiking Club** web platform at the **University of Moratuwa**, developed by **Team CodeBlood (CodeBlood-UOM)**. It handles user registration and authentication, club membership workflows, hiking events, photo gallery albums, announcements, and the achievements leaderboard.
 
 | | |
 | --- | --- |
+| Organization | [CodeBlood-UOM](https://github.com/CodeBlood-UOM) |
 | Language | Python 3.12+ |
 | Framework | FastAPI |
 | Database | PostgreSQL 16 or 17 |
-| ORM and migrations | SQLAlchemy 2 and Alembic |
-| Auth | JWT bearer tokens, Argon2 password hashing |
-| Tests | pytest (in-memory SQLite, plus an optional PostgreSQL run) |
+| ORM & Migrations | SQLAlchemy 2 and Alembic |
+| Auth & Security | JWT bearer tokens (HS256), Argon2 password hashing |
+| Testing | pytest (in-memory SQLite + optional PostgreSQL integration run) |
+| Containers | Docker & Docker Compose |
 
-The web client lives in [mora-hiking-web](https://github.com/CodeBlood-UOM/mora-hiking-web).
+The frontend client lives in [CodeBlood-UOM/mora-hiking-web](https://github.com/CodeBlood-UOM/mora-hiking-web).
 
 ---
 
-## What it covers
+## Team & Member Contributions
 
-| Module | What members and admins can do | Owner |
+| Member | Module | Backend Responsibilities & Contributions |
 | --- | --- | --- |
-| Registration | Register, log in, read their own account, admin account script | Dumindu |
-| Membership | Profile, membership categories, admin approval of members | Sihari |
-| Events | Event calendar, apply, emergency contacts, camping sessions | Sandun |
-| Achievements | Submit achievements, admin review, leaderboard | Amaya |
-| Media | Photo gallery, winner announcements | Kavindu |
+| **A. L. S. T. Liyanaarachchi** (Sandun) | Events & Outings | Public & past events API, event creation, member applications (`POST /events/{id}/apply`, `GET /applications/me`), emergency contacts, camping sessions, event & past-event seed scripts, event tests, and events review guide |
+| **D. Y. Samararathna** (Dumindu) | Registration, Auth, Database & DevOps | Normalized `users`, `roles`, and `user_roles` schema, 42-table Alembic migration setup, `POST /auth/register`, `POST /auth/login`, `GET /auth/me`, Argon2 + JWT security, shared `get_current_user` / `require_admin` / `require_roles` dependencies, idempotent `scripts/create_admin.py`, auth & admin test suite, Docker setup, and documentation |
+| **S. N. Sathyawardhana** (Sihari) | Membership & Profiles | Membership categories, member profiles (`GET` / `PUT /members/me`), membership applications, authenticated membership activity timeline API (`GET /members/me/activity`), admin member activation/rejection endpoints, and membership test suite |
+| **K. K. Jayasinghe** (Kavindu) | Media, Gallery & Announcements | Public gallery albums (`GET /gallery/albums`), admin batch photo publishing, media gallery endpoints (`/gallery`), and club announcements (`/announcements`) |
+| **R. D. T. A. Dayarathna** (Amaya) | Achievements & Leaderboard | Achievement submissions (`GET` / `POST /achievements`), admin review and approval workflow (`/admin/achievements`), point rules management (`/admin/point-rules`), and public leaderboard API (`/leaderboard`) |
 
 ---
 
@@ -34,16 +36,17 @@ The web client lives in [mora-hiking-web](https://github.com/CodeBlood-UOM/mora-
 | Python 3.12 or newer | `python --version` |
 | PostgreSQL 16 or 17 | `psql --version` |
 | Git | `git --version` |
+| Docker Desktop *(optional, for containerized setup)* | `docker --version` |
 | pgAdmin 4 *(optional, to browse the database)* | |
 
 ---
 
-## Quick start
+## Quick start (local)
 
 ### 1. Clone and switch to `dev`
 
 ```powershell
-git clone https://github.com/DuminduYasith/mora-hiking-server.git
+git clone https://github.com/CodeBlood-UOM/mora-hiking-server.git
 cd mora-hiking-server
 git checkout dev
 ```
@@ -112,6 +115,27 @@ python -m uvicorn app.main:app --reload
 
 ---
 
+## Running with Docker Compose
+
+You can run PostgreSQL alone (keeping `uvicorn` local) or run both PostgreSQL and FastAPI in containers:
+
+```powershell
+# PostgreSQL only (mapped to host port 5436 so it never clashes with local Postgres)
+docker compose up -d
+
+# PostgreSQL + FastAPI (automatically runs Alembic migrations on startup)
+docker compose --profile app up -d --build
+
+# Seed admin account & sample events inside the container
+docker compose --profile app exec backend python -m scripts.create_admin
+docker compose --profile app exec backend python -m scripts.seed --events-only
+
+# Stop containers (keep DB volume)
+docker compose down
+```
+
+---
+
 ## API overview
 
 Every path starts with `/api/v1`. Protected routes expect `Authorization: Bearer <token>`.
@@ -119,10 +143,10 @@ Every path starts with `/api/v1`. Protected routes expect `Authorization: Bearer
 | Area | Endpoints |
 | --- | --- |
 | Auth | `POST /auth/register`, `POST /auth/login`, `GET /auth/me` |
-| Membership | `GET /membership/categories`, `GET` and `PUT /members/me`, `GET /admin/members`, `PATCH /admin/members/{membership_id}/status` |
-| Events | `GET /events`, `GET /events/{id}`, `POST /events`, `POST /events/{id}/apply`, `GET /applications/me`, `GET` and `POST /events/{id}/emergency-contacts`, `GET` and `POST /events/{id}/sessions` |
-| Achievements | `GET` and `POST /achievements`, `GET /admin/achievements`, `PATCH /admin/achievements/{id}`, `GET /admin/point-rules`, `GET /leaderboard` |
-| Media | `GET` and `POST /gallery`, `GET` and `POST /announcements` |
+| Membership | `GET /membership/categories`, `POST /membership/applications`, `GET` & `PUT /members/me`, `GET /members/me/activity`, `GET /admin/members`, `PATCH /admin/members/{membership_id}/status` |
+| Events | `GET /events`, `GET /events/{id}`, `POST /events`, `POST /events/{id}/apply`, `GET /applications/me`, `GET` & `POST /events/{id}/emergency-contacts`, `GET` & `POST /events/{id}/sessions` |
+| Achievements | `GET` & `POST /achievements`, `GET /admin/achievements`, `PATCH /admin/achievements/{id}`, `GET /admin/point-rules`, `GET /leaderboard` |
+| Media & Albums | `GET` & `POST /gallery`, `GET /gallery/albums`, `GET` & `POST /announcements` |
 | Club | `GET /club/statistics`, `GET /health` |
 
 Bad input returns a clear `4xx` message, never a `500`. The events routes are explained in more detail in the [events review guide](docs/events.md).
@@ -133,7 +157,7 @@ Bad input returns a clear `4xx` message, never a `500`. The events routes are ex
 
 All tables are defined in Python under `app/db/models` and created **only** by Alembic migrations. The server never creates tables when it starts.
 
-```
+```text
 alembic/versions/
 ├── 0001_shared_functions.py                 shared updated_at trigger function
 ├── 0002_phase1_tables.py                    first 21 tables
@@ -159,7 +183,7 @@ pip install -r requirements-test.txt
 python -m pytest
 ```
 
-Auth, events, media and admin script tests use an in-memory database, so they never touch your real data.
+Auth, events, media, and admin script tests use an in-memory database, so they never touch your real data.
 
 The membership tests need a real PostgreSQL database and are skipped until you point them at an **empty test database** (never your working `mora_hiking`):
 
@@ -172,7 +196,7 @@ python -m pytest
 
 ## Project structure
 
-```
+```text
 mora-hiking-server/
 ├── alembic/              database migrations
 ├── app/
@@ -184,8 +208,10 @@ mora-hiking-server/
 │   ├── schemas/          request and response validation
 │   └── services/         business rules and database queries
 ├── docs/                 database review and the events guide
-├── scripts/              create_admin and seed scripts
+├── scripts/              create_admin, seed, past_events, and docker-entrypoint scripts
 ├── tests/                pytest suite
+├── Dockerfile            container image definition
+├── compose.yaml          local PostgreSQL + FastAPI Docker Compose setup
 └── requirements.txt
 ```
 
@@ -195,7 +221,7 @@ Requests flow in one direction: **router → service → model**. Routers never 
 
 ## Team workflow
 
-- Branch from `dev` and name it `feature/<name>`.
+- Branch from `dev` and name it `feature/<name>`, `fix/<name>`, or `docs/<name>`.
 - Open a pull request into `dev`. A teammate reviews it before it is merged.
 - Nobody pushes directly to `dev` or `main`, and nobody force pushes.
 - `main` only receives `dev` when the system is stable.
