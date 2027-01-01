@@ -1,110 +1,97 @@
-from datetime import datetime, timezone
 from typing import Annotated
 
-import jwt
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
 from app.core.database import get_db
-from app.models import Event, EventApplication, User
-from app.schemas.events import ApplicationOut, EventCreate, EventOut
+from app.db.models import User
+from app.schemas.events import (
+    ApplicationOut, ContactCreate, ContactOut, EventAccess, EventCreate, EventOut, RecordId,
+    SessionCreate, SessionOut,
+)
+from app.services import events
 
+# FastAPI checks the request here. The event service handles the club rules.
 router = APIRouter(tags=["events"])
 Database = Annotated[Session, Depends(get_db)]
 bearer = HTTPBearer(auto_error=False)
 
 
-def signed_in_user(
-    db: Database,
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
-) -> User:
-    # Match the auth branch's access tokens until app.deps is available on main.
-    unauthorized = HTTPException(
-        status_code=401, detail="Please sign in again.", headers={"WWW-Authenticate": "Bearer"}
-    )
-    if not credentials:
-        raise unauthorized
-    try:
-        claims = jwt.decode(
-            credentials.credentials, settings.secret_key, algorithms=["HS256"],
-            options={"require": ["sub", "exp"]},
-        )
-        user_id = int(claims["sub"])
-    except (jwt.InvalidTokenError, ValueError, TypeError):
-        raise unauthorized from None
-    if not 0 < user_id <= 2_147_483_647:
-        raise unauthorized
-    user = db.get(User, user_id)
+def signed_in(db: Database, credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]) -> User:
+    # A missing or expired token gives the same 401 response.
+    user = events.member_for_token(db, credentials.credentials) if credentials else None
     if not user:
-        raise unauthorized
+        raise HTTPException(401, "Please sign in again.", headers={"WWW-Authenticate": "Bearer"})
     return user
 
 
-CurrentUser = Annotated[User, Depends(signed_in_user)]
+# A route that asks for a Member gets the user from the login token.
+Member = Annotated[User, Depends(signed_in)]
+
+
+def event_admin(db: Database, user: Member) -> User:
+    # The user is signed in. A 403 means they lack permission to make this change.
+    if not events.can_manage(db, user):
+        raise HTTPException(403, "Only active admins can manage events.")
+    return user
+
+
+Admin = Annotated[User, Depends(event_admin)]
 
 
 @router.get("/events", response_model=list[EventOut])
 def list_events(db: Database):
-    return db.scalars(select(Event).order_by(Event.event_date, Event.id)).all()
+    return events.list_events(db)
 
 
-@router.post("/events", response_model=EventOut, status_code=status.HTTP_201_CREATED)
-def create_event(data: EventCreate, db: Database, user: CurrentUser):
-    if user.role != "admin" or user.status != "active":
-        raise HTTPException(status_code=403, detail="Only active admins can create events.")
-    event = Event(**data.model_dump(), created_by=user.id)
-    db.add(event)
-    db.commit()
-    db.refresh(event)
-    return event
-
-
-def application_out(application: EventApplication, event: Event) -> ApplicationOut:
-    return ApplicationOut(
-        id=application.id, status=application.status, created_at=application.created_at,
-        event=EventOut.model_validate(event),
-    )
-
-
-@router.get("/applications/me", response_model=list[ApplicationOut])
-@router.get("/events/applications/me", response_model=list[ApplicationOut], include_in_schema=False)
-def my_applications(db: Database, user: CurrentUser):
-    rows = db.execute(
-        select(EventApplication, Event)
-        .join(Event, Event.id == EventApplication.event_id)
-        .where(EventApplication.user_id == user.id)
-        .order_by(EventApplication.created_at.desc(), EventApplication.id.desc())
-    )
-    return [application_out(application, event) for application, event in rows]
+# Put this route first so FastAPI does not try to read "access" as an event ID.
+# The page uses this answer to decide whether to show the admin buttons.
+@router.get("/events/access", response_model=EventAccess)
+def access(db: Database, user: Member):
+    return EventAccess(can_manage=events.can_manage(db, user))
 
 
 @router.get("/events/{event_id}", response_model=EventOut)
-def get_event(event_id: int, db: Database) -> Event:
-    event = db.get(Event, event_id) if 0 < event_id <= 2_147_483_647 else None
-    if not event:
-        raise HTTPException(status_code=404, detail="Event not found.")
-    return event
+def get_event(event_id: RecordId, db: Database):
+    return events.get_event(db, event_id)
 
 
+@router.post("/events", response_model=EventOut, status_code=status.HTTP_201_CREATED)
+def create_event(data: EventCreate, db: Database, admin: Admin):
+    return events.create_event(db, admin, data)
+
+
+# The URL selects the event. The login token identifies the applicant.
 @router.post("/events/{event_id}/apply", response_model=ApplicationOut, status_code=status.HTTP_201_CREATED)
-def apply_for_event(event_id: int, db: Database, user: CurrentUser):
-    event = get_event(event_id, db)
-    if EventOut.model_validate(event).event_date <= datetime.now(timezone.utc):
-        raise HTTPException(status_code=409, detail="Applications have closed for this event.")
+def apply(event_id: RecordId, db: Database, user: Member):
+    return events.apply(db, event_id, user)
 
-    application = EventApplication(user_id=user.id, event_id=event.id)
-    db.add(application)
-    try:
-        # The database's unique constraint also protects simultaneous submissions.
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        if db.scalar(select(EventApplication.id).filter_by(user_id=user.id, event_id=event_id)):
-            raise HTTPException(status_code=409, detail="You already applied for this event.") from None
-        raise
-    db.refresh(application)
-    return application_out(application, event)
+
+# The first URL is for My applications. The second lets older clients use the same code.
+@router.get("/applications/me", response_model=list[ApplicationOut])
+@router.get("/events/applications/me", response_model=list[ApplicationOut], include_in_schema=False)
+def my_applications(db: Database, user: Member):
+    return events.my_applications(db, user)
+
+
+# Only signed-in users can see phone numbers. Only admins can add them.
+@router.get("/events/{event_id}/emergency-contacts", response_model=list[ContactOut])
+def contacts(event_id: RecordId, db: Database, user: Member):
+    return events.contacts(db, event_id)
+
+
+@router.post("/events/{event_id}/emergency-contacts", response_model=ContactOut, status_code=201)
+def add_contact(event_id: RecordId, data: ContactCreate, db: Database, admin: Admin):
+    return events.add_contact(db, event_id, admin, data)
+
+
+# Anyone can read the trip plan, including camping times.
+@router.get("/events/{event_id}/sessions", response_model=list[SessionOut])
+def sessions(event_id: RecordId, db: Database):
+    return events.sessions(db, event_id)
+
+
+@router.post("/events/{event_id}/sessions", response_model=SessionOut, status_code=201)
+def add_session(event_id: RecordId, data: SessionCreate, db: Database, admin: Admin):
+    return events.add_session(db, event_id, data)

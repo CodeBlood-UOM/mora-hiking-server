@@ -1,0 +1,21 @@
+# Local environments and secrets
+.env
+.env.*
+!.env.example
+venv/
+.venv/
+
+# Python caches and test artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Git and editor metadata
+.git/
+.gitignore
+.vscode/
+.idea/
+docs/
+tests/
